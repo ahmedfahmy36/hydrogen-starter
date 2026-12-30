@@ -1,0 +1,3935 @@
+diff --git a/.env.example b/.env.example
+index b0d2b93bc8a2bbd6ba751a1fb994354fc2a1d1ee..4e3f2c6555566567f7f738a2668b5128de87fc9a 100644
+--- a/.env.example
++++ b/.env.example
+@@ -29,3 +29,18 @@ PRIVATE_STOREFRONT_API_TOKEN=
+ SHOP_ID=
+ PUBLIC_CUSTOMER_ACCOUNT_API_CLIENT_ID=
+ SESSION_SECRET=
++
++# Contact form, newsletter and `npm run shopify:setup` (real store only).
++# An app made in Shopify's Dev Dashboard, installed on the store, with the scopes:
++# write_metaobject_definitions, write_metaobjects, write_products, write_customers,
++# read_locales, write_translations. On Oxygen, add these three by hand.
++# The domain is the store's own: my-store.myshopify.com.
++SHOPIFY_ADMIN_STORE_DOMAIN=
++SHOPIFY_ADMIN_CLIENT_ID=
++SHOPIFY_ADMIN_CLIENT_SECRET=
++
++# Optional: also email each contact message (resend.com). FROM must be on a domain
++# verified there. Several TO addresses: separate them with commas.
++RESEND_API_KEY=
++CONTACT_TO_EMAIL=
++CONTACT_FROM_EMAIL=
+diff --git a/.gitignore b/.gitignore
+index da33b141ec1e460ddd1951709abd5ddbaafb3c9f..6f0745ed73d9de78a448ed53d2fc292f86e30392 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -8,4 +8,9 @@ build/
+ storefront-graphql-env.d.ts
+ customer-account-graphql-env.d.ts
+ 
+-.shopify
++.shopify
++
++# Playwright
++test-results/
++playwright-report/
++*.tsbuildinfo
+diff --git a/AGENTS.md b/AGENTS.md
+index 9567bdfc6dfb1cb8ebb23dedec2f4da4d79ff4a8..41bb5d1f02908cf0520b305323f917d361f91455 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -1,6 +1,18 @@
+ # Shopify Hydrogen development
+ 
+-This storefront is scaffolded from Shopify's Hydrogen React Router template. See the README for framework-specific details.
++This storefront is scaffolded from Shopify's Hydrogen React Router template. See the README for how it is organised.
++
++`PROJECT_LOG.md` records what has been built, the conventions and what is next. Read it before starting, and update it with every change.
++
++## Rules of this project
++
++- **Everything a visitor reads or sees is editable in Shopify.** Never write visible text in a component. Describe the field in `app/content/` (label, help text, starting text), then read it with `useTexts()`, `useSite()` or `loadPage()`.
++- **Name fields for the person filling them in**, not for the code: "Hero – Button text", with a help text that says where it shows and how long or large it should be. One section of `app/content` per section of the page, in the page's order.
++- After changing `app/content/`: `npm run content:guide`, then `npm run shopify:setup -- --dry-run`, then (once the user agrees) `npm run shopify:setup`. Never rename a `type` or a section/field key that a live store uses: its content would be lost from the site.
++- `npm run check` before every commit.
++- Import `Link` from `~/components/Link` and use `useLocalize()` for other addresses, so the language prefix stays.
++- Colours, sizes and type come from `app/tokens.css`. Use logical classes (`ms-`, `pe-`, `start-`, `text-start`), so Arabic mirrors.
++- Hydrogen is pinned. Its own guides are in `.claude/skills/hydrogen-*` (`npx hydrogen skills sync` after an update).
+ 
+ Use the [Shopify AI Toolkit](https://shopify.dev/docs/apps/build/ai-toolkit) for all Shopify API and platform work. If missing, install it in the agent host per that page (or `npx skills add Shopify/shopify-ai-toolkit --list` for skill-compatible hosts).
+ 
+diff --git a/__test__/predictive-search.test.ts b/__test__/predictive-search.test.ts
+index ca6ed5d69aed7f87484eb48f9c88d31534682086..71d52c8430bbd8166a3c05b388194352418cf8b5 100644
+--- a/__test__/predictive-search.test.ts
++++ b/__test__/predictive-search.test.ts
+@@ -1,7 +1,11 @@
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ 
+-import { describeSuggestions } from "../app/lib/predictive-search.ts";
++import { builtInSiteContent } from "../app/lib/content.ts";
++import { describeSuggestions as describe } from "../app/lib/predictive-search.ts";
++
++const { search } = builtInSiteContent("en").texts;
++const describeSuggestions = (state: Parameters<typeof describe>[0]) => describe(state, search);
+ 
+ function resultWith(count: number, term = "shirt") {
+   return { term, items: { products: Array.from({ length: count }, () => ({})) } };
+@@ -17,14 +21,14 @@ test("announces nothing until a result has settled", () => {
+ test("announces the settled count with the term that produced it", () => {
+   assert.equal(
+     describeSuggestions({ status: "success", result: resultWith(0, "zzz") }),
+-    "No suggestions for “zzz”",
++    "No results for “zzz”",
+   );
+   assert.equal(
+     describeSuggestions({ status: "success", result: resultWith(1) }),
+-    "1 suggestion for “shirt”",
++    "1 results for “shirt”",
+   );
+   assert.equal(
+     describeSuggestions({ status: "success", result: resultWith(4) }),
+-    "4 suggestions for “shirt”",
++    "4 results for “shirt”",
+   );
+ });
+diff --git a/__test__/robots.test.ts b/__test__/robots.test.ts
+index b5fadf8a1a35ca43bb09110cf3fb9f378e52d7fc..9e7a6926efbb3be1670788f98cd8e3e9afed6e18 100644
+--- a/__test__/robots.test.ts
++++ b/__test__/robots.test.ts
+@@ -41,7 +41,7 @@ test("registers the route at /robots.txt", async () => {
+   const { default: routes } = await import("../app/routes.ts");
+   assert.ok(
+     (await routes).some(
+-      (route) => route.path === "robots.txt" && route.file === "routes/robots[.]txt.ts",
++      (route) => route.path === ":locale?/robots.txt" && route.file === "routes/robots[.]txt.ts",
+     ),
+     "routes/robots[.]txt.ts must be registered at robots.txt",
+   );
+diff --git a/__test__/sitemap.test.ts b/__test__/sitemap.test.ts
+index 43c92c2380f15846c895216999c60abbdfe10b98..4d05840cde54e6c397a3c003326224c4b3964f58 100644
+--- a/__test__/sitemap.test.ts
++++ b/__test__/sitemap.test.ts
+@@ -4,7 +4,7 @@ import { extname } from "node:path";
+ import test from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
+-import { StorefrontApiError } from "@shopify/hydrogen";
++import { getLocalizedHref, getSupportedLocales, StorefrontApiError } from "@shopify/hydrogen";
+ 
+ import type { SitemapName } from "../app/lib/sitemap.ts";
+ 
+@@ -24,6 +24,7 @@ registerHooks({
+ // Dynamic import: static imports are linked before this module body registers the hook.
+ const { createSitemapIndexResponse, createSitemapPageResponse, SITEMAP_NAMES } =
+   await import("../app/lib/sitemap.ts");
++const { i18n } = await import("../app/lib/shop.ts");
+ 
+ type StorefrontClient = Parameters<typeof createSitemapPageResponse>[0]["storefrontClient"];
+ type Variables = { type?: string; page?: number };
+@@ -75,9 +76,9 @@ test("registers the sitemap index and its pages", async () => {
+   const { default: routes } = await import("../app/routes.ts");
+   const files = new Map((await routes).map((route) => [route.path, route.file]));
+ 
+-  assert.equal(files.get("sitemap.xml"), "routes/sitemap[.]xml.ts");
++  assert.equal(files.get(":locale?/sitemap.xml"), "routes/sitemap[.]xml.ts");
+   for (const name of SITEMAP_NAMES) {
+-    assert.equal(files.get(`sitemap-${name}.xml`), `routes/sitemap-${name}[.xml].ts`);
++    assert.equal(files.get(`:locale?/sitemap-${name}.xml`), `routes/sitemap-${name}[.xml].ts`);
+   }
+ });
+ 
+@@ -92,19 +93,36 @@ test("the index links the static pages and every page of each resource type", as
+   });
+ 
+   assert.equal(response.headers.get("cache-control"), "public, max-age=86400");
+-  assert.deepEqual(await locations(response), [
+-    `${ORIGIN}/sitemap-static.xml`,
+-    `${ORIGIN}/sitemap-products.xml?page=1`,
+-    `${ORIGIN}/sitemap-products.xml?page=2`,
+-  ]);
++  const paths = [
++    "/sitemap-static.xml",
++    "/sitemap-products.xml?page=1",
++    "/sitemap-products.xml?page=2",
++  ];
++  assert.deepEqual(
++    await locations(response),
++    getSupportedLocales(i18n).flatMap((locale) =>
++      paths.map((path) => `${ORIGIN}${getLocalizedHref(path, { i18n, locale })}`),
++    ),
++  );
+ });
+ 
+-test("the static sitemap lists the home and all-collections pages", async () => {
++const STATIC_PATHS = [
++  "/collections",
++  "/collections/all",
++  "/pages/about",
++  "/pages/contact",
++  "/pages/faq",
++];
++
++test("the static sitemap lists the home page and the site's own pages", async () => {
+   const { calls, storefrontClient } = storefront(() => ({}));
+ 
+   const response = await renderPage(storefrontClient, "static");
+ 
+-  assert.deepEqual(await locations(response), [`${ORIGIN}/`, `${ORIGIN}/collections`]);
++  assert.deepEqual(await locations(response), [
++    `${ORIGIN}/`,
++    ...STATIC_PATHS.map((path) => `${ORIGIN}${path}`),
++  ]);
+   assert.equal(calls.length, 0);
+ });
+ 
+@@ -138,7 +156,10 @@ test("every path takes the locale's path prefix", async () => {
+   const products = await renderPage(storefrontClient, "products");
+   const collections = await renderPage(storefrontClient, "collections");
+ 
+-  assert.deepEqual(await locations(statics), [`${ORIGIN}/fr-ca`, `${ORIGIN}/fr-ca/collections`]);
++  assert.deepEqual(await locations(statics), [
++    `${ORIGIN}/fr-ca`,
++    ...STATIC_PATHS.map((path) => `${ORIGIN}/fr-ca${path}`),
++  ]);
+   assert.deepEqual(await locations(products), [`${ORIGIN}/fr-ca/products/men`]);
+   assert.deepEqual(await locations(collections), [`${ORIGIN}/fr-ca/collections/men`]);
+ });
+diff --git a/app/app.css b/app/app.css
+index ab3b3e5b0966755988827715da70ebf5c3d27c32..fc4b9011326b1bc1a01cd3e06f76db25271a1002 100644
+--- a/app/app.css
++++ b/app/app.css
+@@ -25,12 +25,17 @@
+     display 250ms allow-discrete;
+ }
+ 
++/* Side panels come from the other side in Arabic. */
++[dir="rtl"] {
++  --drawer-flip: -1;
++}
++
+ .drawer-right {
+-  transform: translateX(100%);
++  transform: translateX(calc(100% * var(--drawer-flip, 1)));
+ }
+ 
+ .drawer-left {
+-  transform: translateX(-100%);
++  transform: translateX(calc(-100% * var(--drawer-flip, 1)));
+ }
+ 
+ .drawer-right[open],
+@@ -40,11 +45,11 @@
+ 
+ @starting-style {
+   .drawer-right[open] {
+-    transform: translateX(100%);
++    transform: translateX(calc(100% * var(--drawer-flip, 1)));
+   }
+ 
+   .drawer-left[open] {
+-    transform: translateX(-100%);
++    transform: translateX(calc(-100% * var(--drawer-flip, 1)));
+   }
+ }
+ 
+@@ -85,3 +90,32 @@ body:has(.drawer-right[open]),
+ body:has(.drawer-left[open]) {
+   overflow: hidden;
+ }
++
++@layer components {
++  /* The size every main button shares; colours come from .button-primary etc. */
++  .button-lg {
++    display: inline-flex;
++    min-height: var(--spacing-touch-target);
++    align-items: center;
++    justify-content: center;
++    padding-inline: 1.25rem;
++    font-size: 0.875rem;
++    font-weight: 500;
++    text-decoration: none;
++    cursor: pointer;
++  }
++  .button-lg:disabled {
++    cursor: not-allowed;
++    opacity: 0.5;
++  }
++  .button-lg:focus-visible {
++    outline: 2px solid var(--color-accent);
++    outline-offset: 2px;
++  }
++
++  /* Policies and pages are written in Shopify and may hold wide tables. */
++  .richtext table {
++    display: block;
++    overflow-x: auto;
++  }
++}
+diff --git a/app/components/AnnouncementBar.tsx b/app/components/AnnouncementBar.tsx
+index a575d6d99d01c5d38a9848271efab4ec49960c30..1ffe647c7788a1740e97b90c3eba27b10a773d11 100644
+--- a/app/components/AnnouncementBar.tsx
++++ b/app/components/AnnouncementBar.tsx
+@@ -1,30 +1,26 @@
+-import type { ReactElement } from "react";
++import { useSite } from "~/lib/site";
+ 
+-interface Announcement {
+-  content: ReactElement;
+-}
+-
+-// Add announcements as JSX elements here.
+-const ANNOUNCEMENTS: Announcement[] = [];
++import { Link } from "./Link";
+ 
++/** The thin bar above the header (Site settings → Top bar). */
+ export function AnnouncementBar() {
+-  if (ANNOUNCEMENTS.length === 0) return null;
++  const { settings, texts } = useSite();
++  const { text, link } = settings.topBar;
++  if (!text) return null;
+ 
+   return (
+     <div
+       role="region"
+-      aria-label="Announcement"
+-      className="bg-on-surface px-margin py-2.5 text-center"
++      aria-label={texts.nav.topBar}
++      className="bg-on-surface px-margin type-body-sm text-surface py-2.5 text-center wrap-anywhere"
+     >
+-      <ul role="list">
+-        {ANNOUNCEMENTS.map((announcement, index) => (
+-          <AnnouncementBarItem key={index} {...announcement} />
+-        ))}
+-      </ul>
++      {link ? (
++        <Link to={link} className="underline-offset-4 hover:underline">
++          {text}
++        </Link>
++      ) : (
++        text
++      )}
+     </div>
+   );
+ }
+-
+-function AnnouncementBarItem({ content }: Announcement) {
+-  return <li className="type-body-sm text-surface wrap-anywhere">{content}</li>;
+-}
+diff --git a/app/components/CartDrawer.tsx b/app/components/CartDrawer.tsx
+index b1a8f10a98e9a291dbfa11b7705ae5fd1ae1ffe2..6ab78ce2f9548b29a7269876aa108d1461786454 100644
+--- a/app/components/CartDrawer.tsx
++++ b/app/components/CartDrawer.tsx
+@@ -1,14 +1,16 @@
+ import { ShopPayButton } from "@shopify/hydrogen/react";
+ import { useEffect, useMemo, useState, type SubmitEvent } from "react";
+-import { Link } from "react-router";
+ 
+ import { useCart, useCartForm } from "~/lib/cart";
+ import { closeCartDrawer, configureOpenCartAction, CART_DRAWER_ID } from "~/lib/cart-drawer";
+-import { formatPrice } from "~/lib/money";
++import { fill } from "~/lib/content";
++import { usePrice, useTexts } from "~/lib/site";
+ 
+ import { publishCartViewed } from "./AnalyticsTrackers";
++import { Link } from "./Link";
+ 
+ function CartErrorBanner() {
++  const texts = useTexts();
+   const errors = useCart((state) => state.errors);
+   const [dismissedAt, setDismissedAt] = useState(0);
+   const messages = useMemo(() => {
+@@ -33,7 +35,7 @@ function CartErrorBanner() {
+           className="button-ghost focus-visible:outline-accent rounded px-2 py-1 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+           onClick={() => setDismissedAt(errors.lastUpdatedAt)}
+         >
+-          Dismiss
++          {texts.common.dismiss}
+         </button>
+       </div>
+     </div>
+@@ -49,6 +51,7 @@ function hasPendingCost(pending: {
+ }
+ 
+ function useCartStatusMessage(): string {
++  const texts = useTexts();
+   const pending = useCart((state) => state.pending);
+   const revalidating = useCart((state) => "revalidating" in state && state.revalidating === true);
+   const networkErrors = useCart((state) => state.errors.network);
+@@ -59,8 +62,8 @@ function useCartStatusMessage(): string {
+     if (isPending) setSawPending(true);
+   }, [isPending]);
+ 
+-  if (isPending) return "Updating cart totals";
+-  if (sawPending && networkErrors.length === 0) return "Cart totals updated";
++  if (isPending) return texts.cart.updating;
++  if (sawPending && networkErrors.length === 0) return texts.cart.updated;
+   return "";
+ }
+ 
+@@ -85,10 +88,13 @@ export function CartLineItem({
+   emptyCartFocusId: string;
+ }) {
+   const { formProps, register } = useCartForm();
++  const { cart: texts, product: productTexts } = useTexts();
++  const formatPrice = usePrice();
+   const pendingLines = useCart((state) => state.pending.lines);
+   const lineError = useCart((state) => state.errors.lines.get(line.id));
+   const merchandise = line.merchandise;
+   const product = merchandise?.product;
++  const title = product?.title ?? merchandise?.title ?? texts.product;
+   const pending = pendingLines.has(line.id);
+   // A line the store shows before the server creates it has no server ID to change yet.
+   const unconfirmed = line.id.startsWith("optimistic:");
+@@ -128,7 +134,7 @@ export function CartLineItem({
+         {merchandise?.image ? (
+           <img
+             src={merchandise.image.url}
+-            alt={merchandise.image.altText ?? product?.title ?? merchandise.title ?? ""}
++            alt={merchandise.image.altText ?? title}
+             className="h-full w-full object-cover"
+             loading="lazy"
+           />
+@@ -138,10 +144,10 @@ export function CartLineItem({
+         <p className="type-body-sm text-on-surface font-medium">
+           {product?.handle ? (
+             <Link to={`/products/${product.handle}`} className="text-on-surface no-underline">
+-              {product.title ?? merchandise?.title ?? "Product"}
++              {title}
+             </Link>
+           ) : (
+-            (product?.title ?? merchandise?.title ?? "Product")
++            title
+           )}
+         </p>
+         {optionText ? <p className="text-on-surface-secondary mt-1 text-xs">{optionText}</p> : null}
+@@ -167,7 +173,7 @@ export function CartLineItem({
+               {...register("decrease")}
+               disabled={unconfirmed}
+               className="text-on-surface-secondary hover:text-on-surface inline-flex size-11 items-center justify-center disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[color,transform] motion-safe:active:scale-[0.90]"
+-              aria-label={`Decrease quantity for ${product?.title ?? merchandise?.title ?? "item"}`}
++              aria-label={fill(texts.less, { product: title })}
+             >
+               <img src="/icons/icon-minus.svg" alt="" className="size-4" aria-hidden="true" />
+             </button>
+@@ -175,7 +181,7 @@ export function CartLineItem({
+               {...register("quantity", { value: line.quantity, interactive: true })}
+               disabled={unconfirmed}
+               className={`number-reset text-on-surface h-11 w-12 rounded-none border-0 bg-transparent p-0 text-center text-sm ${pending ? "opacity-50" : ""}`}
+-              aria-label="Quantity"
++              aria-label={productTexts.quantity}
+               aria-describedby={lineError?.userErrors.length ? errorId : undefined}
+               aria-invalid={lineError?.userErrors.length ? true : undefined}
+             />
+@@ -184,7 +190,7 @@ export function CartLineItem({
+               {...register("increase")}
+               disabled={unconfirmed}
+               className="text-on-surface-secondary hover:text-on-surface inline-flex size-11 items-center justify-center disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[color,transform] motion-safe:active:scale-[0.90]"
+-              aria-label={`Increase quantity for ${product?.title ?? merchandise?.title ?? "item"}`}
++              aria-label={fill(texts.more, { product: title })}
+             >
+               <img src="/icons/icon-plus.svg" alt="" className="size-4" aria-hidden="true" />
+             </button>
+@@ -194,7 +200,7 @@ export function CartLineItem({
+             {...register("remove")}
+             disabled={unconfirmed}
+             className="text-on-surface-secondary hover:text-on-surface inline-flex size-11 items-center justify-center rounded disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[color,transform] motion-safe:active:scale-[0.90]"
+-            aria-label={`Remove ${product?.title ?? merchandise?.title ?? "item"}`}
++            aria-label={fill(texts.remove, { product: title })}
+           >
+             <img src="/icons/icon-trash.svg" alt="" className="size-5" aria-hidden="true" />
+           </button>
+@@ -210,19 +216,18 @@ export function CartLineItem({
+ }
+ 
+ function CartLines() {
++  const { cart: texts } = useTexts();
+   const loading = useCart((state) => state.loading);
+   const lines = useCart((state) => state.data.lines.nodes);
+ 
+   if (lines.length === 0) {
+     if (loading) {
+-      return <p className="text-on-surface-secondary type-body-sm">Loading cart…</p>;
++      return <p className="text-on-surface-secondary type-body-sm">{texts.loading}</p>;
+     }
+     return (
+       <div className="flex h-full flex-col items-center justify-center text-center">
+-        <p className="text-on-surface font-medium">Your cart is empty.</p>
+-        <p className="text-on-surface-secondary mt-2 text-sm">
+-          Looks like you haven&apos;t added anything to your cart yet.
+-        </p>
++        <p className="text-on-surface font-medium">{texts.empty}</p>
++        <p className="text-on-surface-secondary mt-2 text-sm">{texts.emptyText}</p>
+       </div>
+     );
+   }
+@@ -236,15 +241,15 @@ function CartLines() {
+         ))}
+       </ul>
+       {loading ? (
+-        <p className="text-on-surface-secondary type-body-sm mt-4">
+-          Loading the rest of your cart…
+-        </p>
++        <p className="text-on-surface-secondary type-body-sm mt-4">{texts.loading}</p>
+       ) : null}
+     </>
+   );
+ }
+ 
+ function CartFooter() {
++  const { cart: texts } = useTexts();
++  const formatPrice = usePrice();
+   const cart = useCart((state) => state.data);
+   const pending = useCart((state) => state.pending);
+   const revalidating = useCart((state) => "revalidating" in state && state.revalidating === true);
+@@ -258,8 +263,8 @@ function CartFooter() {
+       <div className="flex flex-col gap-3">
+         <div className="flex items-center justify-between" aria-busy={isPending}>
+           <span className="text-on-surface text-sm font-medium">
+-            Estimated total
+-            {isPending ? <span aria-hidden="true"> (updating)</span> : null}
++            {texts.total}
++            {isPending ? <span aria-hidden="true"> {texts.updating}</span> : null}
+           </span>
+           <span
+             className={`text-on-surface text-base font-medium ${isPending ? "text-on-surface-secondary" : ""}`}
+@@ -267,9 +272,7 @@ function CartFooter() {
+             {formatPrice(cart.cost.totalAmount)}
+           </span>
+         </div>
+-        <p className="text-on-surface-secondary text-xs">
+-          Taxes and shipping calculated at checkout
+-        </p>
++        <p className="text-on-surface-secondary text-xs">{texts.note}</p>
+         {cart.checkoutUrl ? (
+           <>
+             <ShopPayButton width="100%" borderRadius="8px" />
+@@ -277,7 +280,7 @@ function CartFooter() {
+               href={cart.checkoutUrl}
+               className="rounded-button button-primary focus-visible:outline-accent inline-flex h-11 w-full items-center justify-center gap-2 px-4 text-sm font-medium no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+             >
+-              Checkout
++              {texts.checkout}
+             </a>
+           </>
+         ) : null}
+@@ -287,6 +290,7 @@ function CartFooter() {
+ }
+ 
+ export function CartDrawer() {
++  const texts = useTexts();
+   const totalQuantity = useCart((state) => state.data.totalQuantity);
+   const loading = useCart((state) => state.loading);
+   const cart = useCart((state) => state.data);
+@@ -329,7 +333,7 @@ export function CartDrawer() {
+                 tabIndex={-1}
+                 className="text-on-surface text-lg font-medium"
+               >
+-                Cart
++                {texts.cart.title}
+               </h2>
+               {loading ? null : <span className="cart-count-badge">{totalQuantity}</span>}
+             </div>
+@@ -338,7 +342,7 @@ export function CartDrawer() {
+               commandfor={CART_DRAWER_ID}
+               command="close"
+               className="button-icon focus-visible:outline-accent inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-              aria-label="Close"
++              aria-label={texts.common.close}
+               onClick={() => closeCartDrawer()}
+             >
+               <img src="/icons/icon-x.svg" alt="" className="size-5" aria-hidden="true" />
+diff --git a/app/components/CollectionBrowse.tsx b/app/components/CollectionBrowse.tsx
+index cba22ae1a31bffd6f116db80d996369a09a8f09f..d02ec7003c0db8b28433562dbf24f5a3ad6bebdf 100644
+--- a/app/components/CollectionBrowse.tsx
++++ b/app/components/CollectionBrowse.tsx
+@@ -11,30 +11,36 @@ import {
+ } from "@shopify/hydrogen";
+ import { useCollection, useCollectionActions, useCollectionForm } from "@shopify/hydrogen/react";
+ import { useEffect, useId, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+-import { Link, useFetcher, useLocation } from "react-router";
++import { useFetcher, useLocation } from "react-router";
+ 
+-import { DEFAULT_MONEY_LOCALE, formatPrice } from "~/lib/money";
++import type { Texts } from "~/content";
++import { fill } from "~/lib/content";
++import { DEFAULT_MONEY_LOCALE } from "~/lib/money";
++import { usePrice, useTexts } from "~/lib/site";
++
++import { Link, useLocalize } from "./Link";
+ 
+ export type SortOption = {
+-  label: string;
++  /** Which of the "Sorting" texts names it. */
++  label: keyof Texts["sort"];
+   value: string;
+ };
+ 
+ export const COLLECTION_SORT_OPTIONS: SortOption[] = [
+-  { label: "Featured", value: getSortByValue("COLLECTION_DEFAULT", false) },
+-  { label: "Best selling", value: getSortByValue("BEST_SELLING", false) },
+-  { label: "Alphabetically, A–Z", value: getSortByValue("TITLE", false) },
+-  { label: "Alphabetically, Z–A", value: getSortByValue("TITLE", true) },
+-  { label: "Price, low to high", value: getSortByValue("PRICE", false) },
+-  { label: "Price, high to low", value: getSortByValue("PRICE", true) },
+-  { label: "Date, old to new", value: getSortByValue("CREATED", false) },
+-  { label: "Date, new to old", value: getSortByValue("CREATED", true) },
++  { label: "featured", value: getSortByValue("COLLECTION_DEFAULT", false) },
++  { label: "bestSelling", value: getSortByValue("BEST_SELLING", false) },
++  { label: "nameUp", value: getSortByValue("TITLE", false) },
++  { label: "nameDown", value: getSortByValue("TITLE", true) },
++  { label: "priceUp", value: getSortByValue("PRICE", false) },
++  { label: "priceDown", value: getSortByValue("PRICE", true) },
++  { label: "oldest", value: getSortByValue("CREATED", false) },
++  { label: "newest", value: getSortByValue("CREATED", true) },
+ ];
+ 
+ export const SEARCH_SORT_OPTIONS: SortOption[] = [
+-  { label: "Relevance", value: getSortByValue("RELEVANCE", false) },
+-  { label: "Price, low to high", value: getSortByValue("PRICE", false) },
+-  { label: "Price, high to low", value: getSortByValue("PRICE", true) },
++  { label: "relevance", value: getSortByValue("RELEVANCE", false) },
++  { label: "priceUp", value: getSortByValue("PRICE", false) },
++  { label: "priceDown", value: getSortByValue("PRICE", true) },
+ ];
+ 
+ export type BrowseFilterValue = {
+@@ -156,8 +162,14 @@ function money(amount: number, currencyCode: string): MoneyV2 {
+   return { amount: String(amount), currencyCode };
+ }
+ 
+-function describeFilter(filter: ProductFilter, currencyCode: string): string {
+-  if (filter.available != null) return filter.available ? "In stock" : "Out of stock";
++type Describe = { texts: Texts["filters"]; formatPrice: (money: MoneyV2) => string };
++
++function describeFilter(
++  filter: ProductFilter,
++  currencyCode: string,
++  { texts, formatPrice }: Describe,
++): string {
++  if (filter.available != null) return filter.available ? texts.inStock : texts.outOfStock;
+   if (filter.productType) return filter.productType;
+   if (filter.productVendor) return filter.productVendor;
+   if (filter.tag) return filter.tag;
+@@ -172,10 +184,10 @@ function describeFilter(filter: ProductFilter, currencyCode: string): string {
+     if (min != null && max != null) {
+       return `${formatPrice(money(min, currencyCode))} – ${formatPrice(money(max, currencyCode))}`;
+     }
+-    if (min != null) return `From ${formatPrice(money(min, currencyCode))}`;
+-    if (max != null) return `Up to ${formatPrice(money(max, currencyCode))}`;
++    if (min != null) return fill(texts.from, { price: formatPrice(money(min, currencyCode)) });
++    if (max != null) return fill(texts.upTo, { price: formatPrice(money(max, currencyCode)) });
+   }
+-  return "Filter";
++  return texts.title;
+ }
+ 
+ // Prefer the Storefront API label, such as a category name instead of its taxonomy ID.
+@@ -184,6 +196,7 @@ function filterLabel(
+   filter: ProductFilter,
+   availableFilters: readonly BrowseFilter[],
+   currencyCode: string,
++  describe: Describe,
+ ): string {
+   for (const group of availableFilters) {
+     if (group.type === "PRICE_RANGE") continue;
+@@ -192,7 +205,7 @@ function filterLabel(
+     );
+     if (match) return match.label;
+   }
+-  return describeFilter(filter, currencyCode);
++  return describeFilter(filter, currencyCode, describe);
+ }
+ 
+ function activeValueCount(filter: BrowseFilter, state: CollectionState): number {
+@@ -249,6 +262,7 @@ function FacetGroup({
+   state: CollectionState;
+   currencyCode: string;
+ }) {
++  const { filters: texts } = useTexts();
+   const selectedCount = activeValueCount(filter, state);
+   const labelId = useId();
+ 
+@@ -269,7 +283,9 @@ function FacetGroup({
+           ) : null}
+         </span>
+         <span className="sr-only">
+-          {selectedCount > 0 ? `${filter.label}, ${selectedCount} selected` : filter.label}
++          {selectedCount > 0
++            ? `${filter.label}, ${fill(texts.selected, { count: selectedCount })}`
++            : filter.label}
+         </span>
+         <span
+           className="inline-flex size-4 shrink-0 items-center justify-center group-open:rotate-180 motion-safe:transition-transform motion-safe:duration-200"
+@@ -295,6 +311,7 @@ function ListFacet({
+   labelId: string;
+ }) {
+   const id = useId();
++  const { card } = useTexts();
+   const values = filter.values.flatMap((value) => {
+     if (!value.input) return [];
+     const entries = filterValueInputParamEntries(value.input);
+@@ -334,7 +351,7 @@ function ListFacet({
+             ({value.count})
+           </span>
+           <span id={`${valueId}-count`} className="sr-only" aria-hidden="true">
+-            {`${value.count} ${value.count === 1 ? "product" : "products"}`}
++            {value.count === 1 ? card.oneProduct : fill(card.manyProducts, { count: value.count })}
+           </span>
+         </label>
+       </li>
+@@ -357,6 +374,7 @@ function PriceRangeFacet({
+   state: CollectionState;
+   currencyCode: string;
+ }) {
++  const { filters: texts } = useTexts();
+   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+   const minInput = useRef<HTMLInputElement>(null);
+   const maxInput = useRef<HTMLInputElement>(null);
+@@ -425,17 +443,17 @@ function PriceRangeFacet({
+             type="number"
+             ref={minInput}
+             id={minId}
+-            aria-label={`Minimum price in ${currencyCode}`}
++            aria-label={`${texts.min} (${currencyCode})`}
+             name={PRICE_MIN_PARAM}
+             min="0"
+             step="any"
+-            placeholder="Min"
++            placeholder={texts.min}
+             defaultValue={min}
+             className="bg-surface text-on-surface w-full min-w-0 flex-1 rounded-none border-0 p-0 text-sm focus-visible:outline-none"
+             onChange={submitAfterTyping}
+           />
+         </label>
+-        <span className="text-on-surface-secondary text-center text-sm">to</span>
++        <span className="text-on-surface-secondary text-center text-sm">{texts.to}</span>
+         <label
+           htmlFor={maxId}
+           className="border-border rounded-input bg-surface has-[input:focus-visible]:outline-interactive flex min-w-0 items-center gap-1 border px-2 py-2 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2"
+@@ -447,11 +465,11 @@ function PriceRangeFacet({
+             type="number"
+             ref={maxInput}
+             id={maxId}
+-            aria-label={`Maximum price in ${currencyCode}`}
++            aria-label={`${texts.max} (${currencyCode})`}
+             name={PRICE_MAX_PARAM}
+             min="0"
+             step="any"
+-            placeholder="Max"
++            placeholder={texts.max}
+             defaultValue={max}
+             className="bg-surface text-on-surface w-full min-w-0 flex-1 rounded-none border-0 p-0 text-sm focus-visible:outline-none"
+             onChange={submitAfterTyping}
+@@ -472,6 +490,7 @@ function ColorSwatchFacet({
+   labelId: string;
+ }) {
+   const id = useId();
++  const { card } = useTexts();
+   const values = filter.values.flatMap((value) => {
+     if (!value.input) return [];
+     const entries = filterValueInputParamEntries(value.input);
+@@ -507,7 +526,7 @@ function ColorSwatchFacet({
+             <CheckIcon />
+           </span>
+           <span id={countId} className="sr-only" aria-hidden="true">
+-            {`${value.count} ${value.count === 1 ? "product" : "products"}`}
++            {value.count === 1 ? card.oneProduct : fill(card.manyProducts, { count: value.count })}
+           </span>
+         </label>
+       </li>
+@@ -554,6 +573,8 @@ export function Toolbar({
+   sortOptions: SortOption[];
+   filterDrawerId?: string;
+ }) {
++  const texts = useTexts();
++  const localize = useLocalize();
+   const state: CollectionState = useCollection();
+   const { formProps } = useCollectionForm();
+   const resolvedSortValue = currentSortValue(state) ?? defaultSortValue;
+@@ -577,7 +598,7 @@ export function Toolbar({
+           >
+             <img src="/icons/icon-filter.svg" alt="" className="size-5" />
+           </span>
+-          Filters
++          {texts.filters.title}
+         </button>
+         <span className="text-on-surface-secondary min-w-0 text-sm break-words" aria-live="polite">
+           {countText}
+@@ -586,7 +607,7 @@ export function Toolbar({
+       <form
+         {...formProps()}
+         method="get"
+-        action={action}
++        action={localize(action)}
+         className="flex min-w-0 items-center gap-2"
+       >
+         <SearchTermInput />
+@@ -595,7 +616,7 @@ export function Toolbar({
+           htmlFor="sort-by"
+           className="text-on-surface-secondary shrink-0 text-sm whitespace-nowrap"
+         >
+-          Sort by
++          {texts.sort.label}
+         </label>
+         <select
+           id="sort-by"
+@@ -606,7 +627,7 @@ export function Toolbar({
+         >
+           {sortOptions.map((option) => (
+             <option key={option.value} value={option.value}>
+-              {option.label}
++              {texts.sort[option.label]}
+             </option>
+           ))}
+         </select>
+@@ -615,7 +636,7 @@ export function Toolbar({
+             type="submit"
+             className="button-outline rounded-button focus-visible:outline-accent min-h-touch-target inline-flex shrink-0 cursor-pointer items-center justify-center px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+           >
+-            Sort
++            {texts.sort.label}
+           </button>
+         </noscript>
+       </form>
+@@ -632,12 +653,14 @@ export function FacetForm({
+   availableFilters: readonly BrowseFilter[];
+   currencyCode: string;
+ }) {
++  const { filters: texts } = useTexts();
++  const localize = useLocalize();
+   const state: CollectionState = useCollection();
+   const { formProps } = useCollectionForm();
+   const sort = currentSortValue(state);
+ 
+   return (
+-    <form {...formProps()} method="get" action={action}>
++    <form {...formProps()} method="get" action={localize(action)}>
+       <SearchTermInput />
+       {sort ? <input type="hidden" name="sort_by" value={sort} /> : null}
+       {/* A new collection or a new search term remounts the facets. This cancels a price that
+@@ -652,7 +675,7 @@ export function FacetForm({
+           type="submit"
+           className="rounded-button button-primary focus-visible:outline-accent mt-4 inline-flex h-11 items-center justify-center px-4 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+         >
+-          Apply filters
++          {texts.apply}
+         </button>
+       </noscript>
+     </form>
+@@ -670,6 +693,7 @@ export function FilterDrawer({
+   currencyCode: string;
+   id?: string;
+ }) {
++  const texts = useTexts();
+   return (
+     <dialog
+       id={id}
+@@ -680,14 +704,14 @@ export function FilterDrawer({
+       <div className="flex h-full flex-col">
+         <div className="flex shrink-0 items-center py-2 ps-4">
+           <h2 id="filter-drawer-title" className="text-on-surface flex-1 text-lg font-medium">
+-            Filters
++            {texts.filters.title}
+           </h2>
+           <button
+             type="button"
+             commandfor={id}
+             command="close"
+             className="button-icon focus-visible:outline-accent inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-            aria-label="Close"
++            aria-label={texts.common.close}
+             onClick={() => closeDialog(id)}
+           >
+             <img src="/icons/icon-x.svg" alt="" className="size-5" aria-hidden="true" />
+@@ -718,18 +742,16 @@ export function ActiveFilterChips({
+ }) {
+   const state: CollectionState = useCollection();
+   const { toggleFilter, reset } = useCollectionActions();
++  const { filters: texts } = useTexts();
++  const formatPrice = usePrice();
+   if (state.filters.length === 0) return null;
+ 
+   const currentParams = serializeCollectionParams(state);
+ 
+   return (
+-    <div
+-      className="mb-6 flex flex-wrap items-center gap-2"
+-      role="region"
+-      aria-label="Active filters"
+-    >
++    <div className="mb-6 flex flex-wrap items-center gap-2" role="region" aria-label={texts.active}>
+       {state.filters.map((filter, index) => {
+-        const label = filterLabel(filter, availableFilters, currencyCode);
++        const label = filterLabel(filter, availableFilters, currencyCode, { texts, formatPrice });
+         const removal = getFilterRemovalUrl(currentParams, filter);
+         const to = buildPathWithRemoval(basePath, removal);
+ 
+@@ -739,7 +761,7 @@ export function ActiveFilterChips({
+             to={to}
+             preventScrollReset
+             className="chip-filled hover:bg-border min-h-touch-target inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-sm no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-            aria-label={`Remove ${label} filter`}
++            aria-label={fill(texts.remove, { filter: label })}
+             onClick={onPlainClick(() => toggleFilter(filter, { history: "push" }))}
+           >
+             {label}
+@@ -758,7 +780,7 @@ export function ActiveFilterChips({
+         className="text-accent text-sm hover:underline"
+         onClick={onPlainClick(() => reset({ history: "push" }))}
+       >
+-        Clear all
++        {texts.clear}
+       </Link>
+     </div>
+   );
+@@ -833,18 +855,17 @@ export function useLoadMore<T>(
+ 
+ export function LoadMore({
+   pageInfo,
+-  loadedCount,
+   countLabel,
+   isLoading,
+   onLoad,
+ }: {
+   pageInfo: BrowsePageInfo;
+-  loadedCount: number;
+-  countLabel?: string;
++  countLabel: string;
+   isLoading: boolean;
+   onLoad: (href: string, nextDataSearch: string) => void;
+ }) {
+   const location = useLocation();
++  const { common } = useTexts();
+ 
+   if (!pageInfo.hasNextPage || !pageInfo.endCursor) return null;
+ 
+@@ -855,9 +876,7 @@ export function LoadMore({
+ 
+   return (
+     <div className="mt-12 flex flex-col items-center gap-3">
+-      <p className="text-on-surface-secondary text-sm">
+-        {countLabel ?? `Showing ${loadedCount} products`}
+-      </p>
++      <p className="text-on-surface-secondary text-sm">{countLabel}</p>
+       <Link
+         to={href}
+         preventScrollReset
+@@ -868,7 +887,7 @@ export function LoadMore({
+           if (!isLoading) onLoad(href, nextSearch);
+         }}
+       >
+-        {isLoading ? "Loading…" : "Load more"}
++        {isLoading ? common.loading : common.loadMore}
+       </Link>
+     </div>
+   );
+diff --git a/app/components/CollectionCard.tsx b/app/components/CollectionCard.tsx
+index 6e6dddecbdbb0e61e34e7253b17568ee8e33e8be..ac080432d5f8ad27f5cc5c40eeee4973e3f506a2 100644
+--- a/app/components/CollectionCard.tsx
++++ b/app/components/CollectionCard.tsx
+@@ -1,5 +1,10 @@
+ import { gql, type StorefrontApi } from "@shopify/hydrogen";
+-import { Link } from "react-router";
++
++import type { Texts } from "~/content";
++import { fill } from "~/lib/content";
++import { useTexts } from "~/lib/site";
++
++import { Link } from "./Link";
+ 
+ export const COLLECTION_CARD_PRODUCT_COUNT_LIMIT = 100;
+ 
+@@ -48,17 +53,17 @@ export type CollectionCardProps = {
+   useProductImageFallback?: boolean;
+ };
+ 
+-function productCountText(collection: CollectionCardData, productCount?: number) {
+-  if (typeof productCount === "number") {
+-    return `${productCount} ${productCount === 1 ? "product" : "products"}`;
+-  }
+-
+-  if (collection.productCountProbe.pageInfo.hasNextPage) {
+-    return `${COLLECTION_CARD_PRODUCT_COUNT_LIMIT}+ products`;
+-  }
+-
+-  const count = collection.productCountProbe.nodes.length;
+-  return `${count} ${count === 1 ? "product" : "products"}`;
++function productCountText(
++  texts: Texts["card"],
++  collection: CollectionCardData,
++  productCount?: number,
++) {
++  const count = productCount ?? collection.productCountProbe.nodes.length;
++  if (count === 1) return texts.oneProduct;
++  const more = productCount === undefined && collection.productCountProbe.pageInfo.hasNextPage;
++  return fill(texts.manyProducts, {
++    count: more ? `${COLLECTION_CARD_PRODUCT_COUNT_LIMIT}+` : count,
++  });
+ }
+ 
+ export function CollectionCard({
+@@ -67,6 +72,7 @@ export function CollectionCard({
+   productCount,
+   useProductImageFallback = true,
+ }: CollectionCardProps) {
++  const { card } = useTexts();
+   const fallbackImage = useProductImageFallback
+     ? (collection.products.nodes[0]?.featuredImage ?? null)
+     : null;
+@@ -97,10 +103,10 @@ export function CollectionCard({
+         ) : null}
+       </div>
+       <div className="overlay-dark pointer-events-none absolute inset-0" />
+-      <div className="text-interactive-text absolute inset-x-0 bottom-0 z-10 p-4 text-left">
++      <div className="text-interactive-text absolute inset-x-0 bottom-0 z-10 p-4 text-start">
+         <h3 className="type-body-lg font-medium">{collection.title}</h3>
+         <p className="type-body-sm mt-0.5 opacity-80">
+-          {productCountText(collection, productCount)}
++          {productCountText(card, collection, productCount)}
+         </p>
+       </div>
+     </Link>
+diff --git a/app/components/Footer.tsx b/app/components/Footer.tsx
+index ff869185564ba51456a9961c380ebb39e91bd487..27620b180dbdb50bafabf3108ee98a4c0763e6c9 100644
+--- a/app/components/Footer.tsx
++++ b/app/components/Footer.tsx
+@@ -1,61 +1,98 @@
+-import { Link } from "react-router";
+-
++import { fill } from "~/lib/content";
++import type { MenuLink } from "~/lib/root-layout";
++import { useSite } from "~/lib/site";
+ import type { StorefrontShop } from "~/lib/storefront-shop";
+ 
++import { ContactDetails } from "./ContactDetails";
++import { Link } from "./Link";
++import { LocaleSwitcher } from "./LocaleSwitcher";
++import { Newsletter } from "./Newsletter";
+ import { PaymentMethodIcon } from "./PaymentMethodIcon";
+ 
+-const linkClass =
+-  "min-h-touch-target text-on-surface-secondary hover:text-on-surface focus-visible:outline-accent inline-flex items-center font-normal no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-colors";
++const SOCIAL_NAMES = {
++  instagram: "Instagram",
++  facebook: "Facebook",
++  tiktok: "TikTok",
++  x: "X",
++  youtube: "YouTube",
++};
++
++type FooterLink = { title: string; to: string };
++
++function LinkList({ title, links }: { title: string; links: FooterLink[] }) {
++  if (links.length === 0) return null;
++  return (
++    <nav aria-label={title}>
++      <h2 className="type-body-sm text-on-surface mb-2 font-medium">{title}</h2>
++      <ul role="list">
++        {links.map((link) => (
++          <li key={link.to}>
++            <Link
++              to={link.to}
++              className="min-h-touch-target text-on-surface-secondary hover:text-on-surface inline-flex items-center no-underline"
++            >
++              {link.title}
++            </Link>
++          </li>
++        ))}
++      </ul>
++    </nav>
++  );
++}
++
++export function Footer({
++  shopInfo,
++  menu,
++  policies,
++}: {
++  shopInfo: StorefrontShop;
++  menu: MenuLink[];
++  policies: FooterLink[];
++}) {
++  const { settings, texts } = useSite();
++  const { footer, social } = settings;
++  const brand = settings.brand.name || shopInfo.name;
++  const socialLinks = Object.entries(SOCIAL_NAMES).flatMap(([id, title]) => {
++    const to = social[id as keyof typeof SOCIAL_NAMES];
++    return to ? [{ title, to }] : [];
++  });
++  // A policy already in the footer menu isn't repeated.
++  const otherPolicies = policies.filter(({ to }) => !menu.some((link) => link.to === to));
+ 
+-export function Footer({ shopInfo }: { shopInfo: StorefrontShop }) {
+   return (
+-    <footer className="max-w-page px-margin mx-auto w-full">
+-      <div
+-        className={`border-border grid grid-cols-1 gap-8 border-t py-12 text-sm md:grid-cols-2 ${shopInfo.paymentMethods.length > 0 ? "lg:grid-cols-3" : ""}`}
+-      >
+-        <div className="min-w-0 wrap-anywhere">
+-          <h2 className="type-body-sm text-on-surface mb-4 font-medium">{shopInfo.name}</h2>
++    <footer className="max-w-page px-margin mx-auto w-full text-sm">
++      <div className="border-border grid gap-10 border-t py-12 sm:grid-cols-2 lg:grid-cols-4">
++        <div className="grid content-start gap-4">
++          <p className="text-on-surface font-medium">{brand}</p>
++          {footer.text ? (
++            <p className="text-on-surface-secondary whitespace-pre-line">{footer.text}</p>
++          ) : null}
++          <ContactDetails />
++        </div>
++        <LinkList title={footer.menuTitle} links={menu} />
++        <div className="grid content-start gap-8">
++          <LinkList title={footer.policiesTitle} links={otherPolicies} />
++          <LinkList title={texts.common.follow} links={socialLinks} />
+         </div>
+-        <nav aria-labelledby="footer-customer-care-heading">
+-          <h2
+-            className="type-body-sm text-on-surface mb-4 font-medium"
+-            id="footer-customer-care-heading"
++        <Newsletter />
++      </div>
++      <div className="border-border flex flex-wrap items-center justify-between gap-4 border-t py-6">
++        <p className="text-on-surface-secondary">
++          {fill(footer.copyright, { year: new Date().getFullYear(), brand })}
++        </p>
++        <LocaleSwitcher />
++        {shopInfo.paymentMethods.length > 0 ? (
++          <ul
++            role="list"
++            aria-label={texts.common.payments}
++            className="flex flex-wrap items-center gap-2"
+           >
+-            Customer care
+-          </h2>
+-          <ul role="list" className="flex flex-col gap-2">
+-            <li>
+-              <Link to="/search" className={linkClass}>
+-                Search
+-              </Link>
+-            </li>
+-            <li>
+-              <Link to="/account" className={linkClass}>
+-                Account
+-              </Link>
+-            </li>
++            {shopInfo.paymentMethods.map((method) => (
++              <li key={method}>
++                <PaymentMethodIcon method={method} />
++              </li>
++            ))}
+           </ul>
+-        </nav>
+-        {shopInfo.paymentMethods.length > 0 ? (
+-          <div>
+-            <h2
+-              id="footer-payment-methods-heading"
+-              className="type-body-sm text-on-surface mb-4 font-medium"
+-            >
+-              Payment methods
+-            </h2>
+-            <ul
+-              role="list"
+-              aria-labelledby="footer-payment-methods-heading"
+-              className="flex flex-wrap items-center gap-2"
+-            >
+-              {shopInfo.paymentMethods.map((method) => (
+-                <li key={method} className="max-w-full">
+-                  <PaymentMethodIcon method={method} />
+-                </li>
+-              ))}
+-            </ul>
+-          </div>
+         ) : null}
+       </div>
+     </footer>
+diff --git a/app/components/Header.tsx b/app/components/Header.tsx
+index 3e96fc1220467b92ebf1bee2ae322e7cf4ad69a2..9ad4305efa5f332c2e9628a9d6b2ef74fa0de8d4 100644
+--- a/app/components/Header.tsx
++++ b/app/components/Header.tsx
+@@ -1,18 +1,18 @@
+ import { useEffect, useRef, useState } from "react";
+-import { Link } from "react-router";
+ 
+ import { useCart } from "~/lib/cart";
+ import { CART_DRAWER_ID, SEARCH_DRAWER_ID, openDialogFromLinkClick } from "~/lib/cart-drawer";
++import { fill } from "~/lib/content";
++import type { MenuLink } from "~/lib/root-layout";
++import { useSite, useTexts } from "~/lib/site";
+ import type { StorefrontShop } from "~/lib/storefront-shop";
+ 
++import { Link } from "./Link";
+ import { MobileNav, MobileNavTrigger } from "./MobileNav";
+ 
+-function cartCountLabel(count: number) {
+-  return count === 1 ? "Cart (1 item)" : `Cart (${count} items)`;
+-}
+-
+-function liveCartCountLabel(count: number) {
+-  return count === 1 ? "1 item in cart" : `${count} items in cart`;
++function useCartCountLabel() {
++  const { cart } = useTexts();
++  return (count: number) => (count === 1 ? cart.oneItem : fill(cart.manyItems, { count }));
+ }
+ 
+ function displayCount(count: number) {
+@@ -23,6 +23,7 @@ function displayCount(count: number) {
+ // until the shopper changes the count, instead of announcing the loaded count on every page. A
+ // change made during the load counts: the first loaded count already includes it.
+ function useCartCountAnnouncement(totalQuantity: number, loading: boolean): string {
++  const cartCountLabel = useCartCountLabel();
+   const mountedQuantity = useRef(totalQuantity);
+   const loadedQuantity = useRef<number | null>(null);
+   const changedDuringLoad = useRef(false);
+@@ -39,16 +40,23 @@ function useCartCountAnnouncement(totalQuantity: number, loading: boolean): stri
+       setChanged(true);
+     }
+   }, [loading, totalQuantity]);
+-  return changed ? liveCartCountLabel(totalQuantity) : "";
++  return changed ? cartCountLabel(totalQuantity) : "";
+ }
+ 
+-export function Header({ shopInfo }: { shopInfo: StorefrontShop }) {
++export function Header({ shopInfo, menu }: { shopInfo: StorefrontShop; menu: MenuLink[] }) {
++  const { settings, texts } = useSite();
++  const cartCountLabel = useCartCountLabel();
++  // Until the store has a main menu, one link to every product.
++  const links = menu.length
++    ? menu
++    : [{ id: "shop", title: texts.nav.shop, to: "/collections/all", items: [] }];
+   const totalQuantity = useCart((state) => state.data.totalQuantity);
+   // During the first load the count covers only changes made so far, so show none.
+   const loading = useCart((state) => state.loading);
+   const cartCountAnnouncement = useCartCountAnnouncement(totalQuantity, loading);
+   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
+-  const logo = shopInfo.logo;
++  const logo = settings.brand.logo ?? shopInfo.logo;
++  const brand = settings.brand.name || shopInfo.name;
+ 
+   return (
+     <header className="border-border bg-surface sticky top-0 z-40 border-b">
+@@ -62,14 +70,14 @@ export function Header({ shopInfo }: { shopInfo: StorefrontShop }) {
+           </div>
+           <Link
+             to="/"
+-            aria-label={shopInfo.name}
+-            title={shopInfo.name}
++            aria-label={brand}
++            title={brand}
+             className="text-on-surface focus-visible:outline-accent inline-flex max-w-48 min-w-0 items-center rounded-sm text-lg font-medium no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+           >
+             {logo && failedLogoUrl !== logo.url ? (
+               <img
+                 src={logo.url}
+-                alt={logo.altText ?? shopInfo.name}
++                alt={logo.altText ?? brand}
+                 width={logo.width ?? undefined}
+                 height={logo.height ?? undefined}
+                 className="h-auto max-h-10 w-auto max-w-full object-contain"
+@@ -80,29 +88,46 @@ export function Header({ shopInfo }: { shopInfo: StorefrontShop }) {
+                 onError={() => setFailedLogoUrl(logo.url)}
+               />
+             ) : (
+-              <span className="line-clamp-2 leading-tight wrap-anywhere">{shopInfo.name}</span>
++              <span className="line-clamp-2 leading-tight wrap-anywhere">{brand}</span>
+             )}
+           </Link>
+         </div>
+ 
+         <nav
+-          aria-label="Main navigation"
+-          className="mx-8 hidden min-w-0 flex-1 items-center gap-8 overflow-x-auto md:flex"
++          aria-label={texts.nav.main}
++          className="mx-8 hidden min-w-0 flex-1 items-center gap-8 md:flex"
+           data-desktop-nav
+         >
+-          <Link
+-            to="/collections"
+-            className="text-on-surface focus-visible:outline-accent shrink-0 rounded-sm text-sm font-normal whitespace-nowrap no-underline hover:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-opacity"
+-          >
+-            Collections
+-          </Link>
++          {links.map((item) => (
++            <div key={item.id} className="nav-has-dropdown shrink-0">
++              <Link
++                to={item.to}
++                className="text-on-surface focus-visible:outline-accent rounded-sm text-sm font-normal whitespace-nowrap no-underline hover:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-opacity"
++              >
++                {item.title}
++              </Link>
++              {item.items.length > 0 ? (
++                <div className="nav-dropdown">
++                  <ul role="list" className="nav-dropdown-inner grid-flow-row!">
++                    {item.items.map((child) => (
++                      <li key={child.id}>
++                        <Link to={child.to} className="nav-dropdown-item">
++                          {child.title}
++                        </Link>
++                      </li>
++                    ))}
++                  </ul>
++                </div>
++              ) : null}
++            </div>
++          ))}
+         </nav>
+ 
+         <div className="flex shrink-0 items-center gap-0">
+           <Link
+             to="/search"
+             className="button-icon focus-visible:outline-accent inline-flex h-11 w-11 cursor-pointer items-center justify-center gap-2 rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-            aria-label="Search"
++            aria-label={texts.nav.search}
+             aria-controls={SEARCH_DRAWER_ID}
+             aria-haspopup="dialog"
+             data-testid="search-trigger"
+@@ -113,14 +138,21 @@ export function Header({ shopInfo }: { shopInfo: StorefrontShop }) {
+           <Link
+             to="/account"
+             className="text-on-surface focus-visible:outline-accent inline-flex h-11 w-11 items-center justify-center rounded hover:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-opacity"
+-            aria-label="Account"
++            aria-label={texts.nav.account}
+           >
+             <img src="/icons/icon-user.svg" alt="" className="size-5" aria-hidden="true" />
+           </Link>
++          <Link
++            to="/wishlist"
++            className="button-icon focus-visible:outline-accent rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 max-md:hidden"
++            aria-label={texts.wishlist.title}
++          >
++            <img src="/icons/icon-heart.svg" alt="" className="size-5" aria-hidden="true" />
++          </Link>
+           <Link
+             to="/cart"
+             className="text-on-surface focus-visible:outline-accent relative inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded hover:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition motion-safe:active:scale-[0.97]"
+-            aria-label={loading ? "Cart" : cartCountLabel(totalQuantity)}
++            aria-label={loading ? texts.cart.title : cartCountLabel(totalQuantity)}
+             aria-controls={CART_DRAWER_ID}
+             aria-haspopup="dialog"
+             data-testid="cart-trigger"
+@@ -143,7 +175,7 @@ export function Header({ shopInfo }: { shopInfo: StorefrontShop }) {
+           </span>
+         </div>
+       </div>
+-      <MobileNav />
++      <MobileNav links={links} />
+     </header>
+   );
+ }
+diff --git a/app/components/HomeHero.tsx b/app/components/HomeHero.tsx
+index e9169b3c1b1315c365d764eff3427a78f88467f9..5e4303b1499e58f84be3de585f91c71ae557757f 100644
+--- a/app/components/HomeHero.tsx
++++ b/app/components/HomeHero.tsx
+@@ -1,50 +1,53 @@
+-import { useState } from "react";
+-import { Link } from "react-router";
++import type { PageContent } from "~/content";
++import type { ContentImage } from "~/content/fields";
+ 
+-import type { HomeHeroData } from "~/lib/home-hero";
++import { Link } from "./Link";
+ 
+-export function HomeHero({ hero }: { hero: HomeHeroData }) {
+-  const [failedImageUrl, setFailedImageUrl] = useState<string | null>(null);
+-  const image = hero.image && hero.image.url !== failedImageUrl ? hero.image : null;
++/** The top of the home page: a picture with a title, a text and a button. */
++export function HomeHero({
++  content,
++  fallbackImage,
++}: {
++  content: PageContent<"home">["hero"];
++  fallbackImage: Pick<ContentImage, "url" | "altText"> | null;
++}) {
++  const image = content.image ?? fallbackImage;
+ 
+   return (
+-    <section className="max-w-page px-margin mx-auto w-full" aria-labelledby="hero-heading">
+-      <div className="bleed-full bg-surface-secondary relative overflow-hidden">
+-        {image ? (
+-          <>
++    <section
++      className="bg-surface-secondary relative overflow-hidden"
++      aria-labelledby="hero-heading"
++    >
++      {image ? (
++        <>
++          <picture>
++            {content.phoneImage ? (
++              <source media="(max-width: 47.99rem)" srcSet={content.phoneImage.url} />
++            ) : null}
+             <img
+               src={image.url}
+               alt={image.altText ?? ""}
+               className="absolute inset-0 h-full w-full object-cover"
+-              loading="eager"
+               fetchPriority="high"
+-              // An SSR image can fail before hydration attaches onError, so also check on mount.
+-              ref={(img) => {
+-                if (img?.complete && img.naturalWidth === 0) setFailedImageUrl(image.url);
+-              }}
+-              onError={() => setFailedImageUrl(image.url)}
+             />
+-            <div className="overlay-dark pointer-events-none absolute inset-0" aria-hidden="true" />
+-          </>
++          </picture>
++          <div className="overlay-dark pointer-events-none absolute inset-0" aria-hidden="true" />
++        </>
++      ) : null}
++      <div
++        className={`max-w-page px-margin relative mx-auto flex flex-col items-start justify-end py-12 ${image ? "text-interactive-text min-h-hero" : "text-on-surface"}`}
++      >
++        <h1 id="hero-heading" className="type-display max-w-2xl wrap-anywhere">
++          {content.title}
++        </h1>
++        {content.text ? (
++          <p className="type-body-lg mt-3 max-w-prose whitespace-pre-line">{content.text}</p>
+         ) : null}
+-        <div
+-          className={`max-w-page px-margin relative z-10 mx-auto flex flex-col items-start justify-end ${image ? "text-interactive-text min-h-hero p-8 pb-12" : "text-on-surface py-16 md:py-20"}`}
+-        >
+-          <h1 id="hero-heading" className="type-display max-w-2xl wrap-anywhere">
+-            {hero.heading}
+-          </h1>
+-          {hero.description ? (
+-            <p className="type-body-lg mt-3 max-w-prose wrap-anywhere whitespace-pre-line opacity-90">
+-              {hero.description}
+-            </p>
+-          ) : null}
+-          <Link
+-            to={hero.to}
+-            className="rounded-button button-primary focus-visible:outline-accent mt-6 inline-flex h-11 shrink-0 items-center justify-center gap-2 px-5 text-sm font-medium no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-          >
+-            Shop now
++        {content.buttonText && content.buttonLink ? (
++          <Link to={content.buttonLink} className="button-surface button-lg rounded-button mt-6">
++            {content.buttonText}
+           </Link>
+-        </div>
++        ) : null}
+       </div>
+     </section>
+   );
+diff --git a/app/components/MobileNav.tsx b/app/components/MobileNav.tsx
+index 1b94e0d6c058e9c2c004525ef625d487df11ede5..a7a7898e15ec795c98bb96fdc62d71b5995c9694 100644
+--- a/app/components/MobileNav.tsx
++++ b/app/components/MobileNav.tsx
+@@ -1,8 +1,17 @@
+-import { Link } from "react-router";
+-
+ import { closeMobileNavDrawer, MOBILE_NAV_DRAWER_ID, openDialogFallback } from "~/lib/cart-drawer";
++import type { MenuLink } from "~/lib/root-layout";
++import { useTexts } from "~/lib/site";
++
++import { Link } from "./Link";
++import { LocaleSwitcher } from "./LocaleSwitcher";
++
++export function MobileNav({ links }: { links: MenuLink[] }) {
++  const texts = useTexts();
++  const pages = [
++    ...links.flatMap((item) => [item, ...item.items]),
++    { id: "wishlist", title: texts.wishlist.title, to: "/wishlist", items: [] },
++  ];
+ 
+-export function MobileNav() {
+   return (
+     <dialog
+       id={MOBILE_NAV_DRAWER_ID}
+@@ -18,33 +27,38 @@ export function MobileNav() {
+             id="mobile-nav-title"
+             aria-live="polite"
+           >
+-            Mobile navigation
++            {texts.nav.menu}
+           </span>
+           <button
+             type="button"
+             commandfor={MOBILE_NAV_DRAWER_ID}
+             command="close"
+             className="button-icon focus-visible:outline-accent ms-auto inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-            aria-label="Close"
++            aria-label={texts.common.close}
+             onClick={() => closeMobileNavDrawer()}
+           >
+             <img src="/icons/icon-x.svg" alt="" className="size-5" aria-hidden="true" />
+           </button>
+         </div>
+         <div className="flex-1 overflow-y-auto p-4">
+-          <nav aria-label="Mobile navigation">
++          <nav aria-label={texts.nav.main}>
+             <ul role="list" className="flex flex-col">
+-              <li>
+-                <Link
+-                  to="/collections"
+-                  className="min-h-touch-target text-on-surface flex items-center rounded-sm text-xl font-normal no-underline hover:opacity-70 motion-safe:transition-opacity"
+-                  onClick={() => closeMobileNavDrawer()}
+-                >
+-                  Collections
+-                </Link>
+-              </li>
++              {pages.map((item) => (
++                <li key={item.id}>
++                  <Link
++                    to={item.to}
++                    className="min-h-touch-target text-on-surface flex items-center rounded-sm text-xl font-normal no-underline hover:opacity-70 motion-safe:transition-opacity"
++                    onClick={() => closeMobileNavDrawer()}
++                  >
++                    {item.title}
++                  </Link>
++                </li>
++              ))}
+             </ul>
+           </nav>
++          <div className="border-border mt-6 border-t pt-4">
++            <LocaleSwitcher />
++          </div>
+         </div>
+       </div>
+     </dialog>
+@@ -52,13 +66,14 @@ export function MobileNav() {
+ }
+ 
+ export function MobileNavTrigger() {
++  const texts = useTexts();
+   return (
+     <button
+       type="button"
+       commandfor={MOBILE_NAV_DRAWER_ID}
+       command="show-modal"
+       className="button-icon focus-visible:outline-accent inline-flex h-11 w-11 cursor-pointer items-center justify-center gap-2 rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-      aria-label="Menu"
++      aria-label={texts.nav.menu}
+       aria-controls={MOBILE_NAV_DRAWER_ID}
+       aria-haspopup="dialog"
+       data-testid="nav-trigger"
+diff --git a/app/components/ProductCard.tsx b/app/components/ProductCard.tsx
+index e6d7481516ace0d462ae61e03021e14a5f601053..3a8b4df45cd294758dda4f8f6866472fb13cb6d6 100644
+--- a/app/components/ProductCard.tsx
++++ b/app/components/ProductCard.tsx
+@@ -1,8 +1,11 @@
+ import { gql, type StorefrontApi } from "@shopify/hydrogen";
+ import { ProductView } from "@shopify/hydrogen/react";
+-import { Link } from "react-router";
+ 
+-import { compareMoney, formatPrice } from "~/lib/money";
++import { compareMoney } from "~/lib/money";
++import { usePrice, useTexts } from "~/lib/site";
++
++import { Link } from "./Link";
++import { WishlistButton } from "./WishlistButton";
+ 
+ export const PRODUCT_CARD_FRAGMENT = gql(`
+   fragment ProductCard on Product {
+@@ -22,6 +25,9 @@ export const PRODUCT_CARD_FRAGMENT = gql(`
+       }
+     }
+     availableForSale
++    badge: metafield(namespace: "custom", key: "badge") {
++      value
++    }
+     priceRange {
+       minVariantPrice {
+         amount
+@@ -53,13 +59,21 @@ type ProductCardProps = {
+ };
+ 
+ export function ProductCard({ product, context, priority = false }: ProductCardProps) {
++  const { card } = useTexts();
++  const formatPrice = usePrice();
+   const primaryImage = product.featuredImage ?? product.images.nodes[0] ?? null;
+   const hoverImage = product.images.nodes[1] ?? null;
+   const price = product.priceRange.minVariantPrice;
+   const compareAt = product.compareAtPriceRange.minVariantPrice;
+   const onSale = compareMoney(compareAt, price) > 0;
+-  const badge = !product.availableForSale ? "Sold out" : onSale ? "Sale" : null;
+-  const badgeClass = !product.availableForSale ? "badge-soldout" : "badge-sale";
++  const badge = !product.availableForSale
++    ? card.soldOut
++    : product.badge?.value || (onSale ? card.sale : null);
++  const badgeClass = !product.availableForSale
++    ? "badge-soldout"
++    : product.badge?.value
++      ? "badge-default"
++      : "badge-sale";
+ 
+   return (
+     <ProductView product={product} context={context} className="block">
+@@ -98,7 +112,8 @@ export function ProductCard({ product, context, priority = false }: ProductCardP
+             </span>
+           ) : null}
+         </div>
+-        <div className="flex flex-col gap-0.5 text-left">
++        <WishlistButton product={product} className="absolute end-1 top-1 z-10" />
++        <div className="flex flex-col gap-0.5 text-start">
+           <h3 className="type-body-sm text-on-surface line-clamp-2 font-medium">
+             <Link to={`/products/${product.handle}`} className="card-link text-on-surface">
+               {product.title}
+@@ -108,17 +123,17 @@ export function ProductCard({ product, context, priority = false }: ProductCardP
+             {onSale ? (
+               <>
+                 <span className="text-sale font-medium">
+-                  <span className="sr-only">Sale price: </span>
++                  <span className="sr-only">{card.salePrice} </span>
+                   {formatPrice(price)}
+                 </span>
+                 <s className="text-compare text-sm">
+-                  <span className="sr-only">Regular price: </span>
++                  <span className="sr-only">{card.regularPrice} </span>
+                   {formatPrice(compareAt)}
+                 </s>
+               </>
+             ) : (
+               <span className="text-on-surface font-medium">
+-                <span className="sr-only">Price: </span>
++                <span className="sr-only">{card.price} </span>
+                 {formatPrice(price)}
+               </span>
+             )}
+diff --git a/app/components/SearchDrawer.tsx b/app/components/SearchDrawer.tsx
+index c47d2d6d73c300e61028c6816f816b7ce3624e4c..9ff8af2ab0e9a7bb33e531032b1927ee44db8ea6 100644
+--- a/app/components/SearchDrawer.tsx
++++ b/app/components/SearchDrawer.tsx
+@@ -12,13 +12,16 @@ import {
+   ProductView,
+ } from "@shopify/hydrogen/react";
+ import { useRef } from "react";
+-import { Link, createPath, useLocation, useNavigate, useResolvedPath } from "react-router";
++import { createPath, useLocation, useNavigate, useResolvedPath } from "react-router";
+ import type { NavigateOptions } from "react-router";
+ 
+ import { SEARCH_DRAWER_ID, closeSearchDrawer } from "~/lib/cart-drawer";
+-import { formatPrice } from "~/lib/money";
++import { fill } from "~/lib/content";
+ import { describeSuggestions } from "~/lib/predictive-search";
+ import { routeTemplates } from "~/lib/route-templates";
++import { usePrice, useTexts } from "~/lib/site";
++
++import { Link, useLocalize } from "./Link";
+ 
+ const SEARCH_PAGE_PATH = "/search";
+ const TITLE_ID = "search-drawer-title";
+@@ -43,6 +46,7 @@ function useOpenSearchPage() {
+ }
+ 
+ function SearchDialog() {
++  const texts = useTexts();
+   const openSearchPage = useOpenSearchPage();
+   const { clear } = usePredictiveSearchActions();
+   const { formProps, register } = usePredictiveSearchForm();
+@@ -66,7 +70,7 @@ function SearchDialog() {
+       <div className="flex h-full flex-col">
+         <div className="flex shrink-0 items-center gap-2 py-2 ps-4 pe-2">
+           <h2 id={TITLE_ID} className="sr-only">
+-            Search
++            {texts.nav.search}
+           </h2>
+           <form
+             {...formProps({
+@@ -76,7 +80,7 @@ function SearchDialog() {
+             })}
+           >
+             <label htmlFor={INPUT_ID} className="sr-only">
+-              Search products
++              {texts.search.label}
+             </label>
+             <span
+               className="text-on-surface-secondary pointer-events-none absolute start-3 top-1/2 inline-flex size-5 -translate-y-1/2"
+@@ -88,7 +92,7 @@ function SearchDialog() {
+               ref={inputRef}
+               {...register("query", {
+                 id: INPUT_ID,
+-                placeholder: "Search",
++                placeholder: texts.search.label,
+                 "aria-controls": RESULTS_ID,
+                 className: "h-11 w-full ps-10",
+                 onKeyDown: (event) => {
+@@ -106,7 +110,7 @@ function SearchDialog() {
+             commandfor={SEARCH_DRAWER_ID}
+             command="close"
+             className="button-icon focus-visible:outline-accent inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+-            aria-label="Close"
++            aria-label={texts.common.close}
+             onClick={() => closeSearchDrawer()}
+           >
+             <img src="/icons/icon-x.svg" alt="" className="size-5" aria-hidden="true" />
+@@ -119,11 +123,13 @@ function SearchDialog() {
+ }
+ 
+ function SearchSuggestions() {
++  const { search } = useTexts();
++  const localize = useLocalize();
+   const openSearchPage = useOpenSearchPage();
+   const state = usePredictiveSearch();
+   const { status, result, term } = state;
+   const location = useLocation();
+-  const resultsUrl = getSearchResultUrl({ baseUrl: SEARCH_PAGE_PATH, term });
++  const resultsUrl = getSearchResultUrl({ baseUrl: localize(SEARCH_PAGE_PATH), term });
+   const resultsPath = useResolvedPath(resultsUrl);
+   // As a router Link does, replace the history entry for a link to the current URL, so Back
+   // does not show the same results again.
+@@ -132,7 +138,7 @@ function SearchSuggestions() {
+   return (
+     <div id={RESULTS_ID} className="flex-1 overflow-y-auto p-4" aria-busy={status === "loading"}>
+       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+-        {describeSuggestions(state)}
++        {describeSuggestions(state, search)}
+       </p>
+       <SuggestionsBody status={status} result={result} />
+       {term.length > 0 ? (
+@@ -142,7 +148,7 @@ function SearchSuggestions() {
+           })}
+           className="text-on-surface focus-visible:outline-accent mt-4 inline-flex min-h-11 items-center text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+         >
+-          View all results for “{term}”
++          {fill(search.all, { term })}
+         </a>
+       ) : null}
+     </div>
+@@ -152,23 +158,28 @@ function SearchSuggestions() {
+ type SuggestionsBodyProps = Pick<PredictiveSearchState, "status" | "result">;
+ 
+ function SuggestionsBody({ status, result }: SuggestionsBodyProps) {
++  const { search } = useTexts();
+   switch (status) {
+     case "idle":
+       return null;
+     case "error":
+       return (
+         <p role="alert" className="text-critical text-sm">
+-          Suggestions are unavailable right now. Use the full search page instead.
++          {search.failed}
+         </p>
+       );
+     case "loading":
+       if (result.items.products.length === 0) {
+-        return <p className="text-on-surface-secondary text-sm">Searching…</p>;
++        return <p className="text-on-surface-secondary text-sm">{search.searching}</p>;
+       }
+       return <SuggestionList products={result.items.products} term={result.term} stale />;
+     case "success":
+       if (result.items.products.length === 0) {
+-        return <p className="text-on-surface-secondary text-sm">No results for “{result.term}”</p>;
++        return (
++          <p className="text-on-surface-secondary text-sm">
++            {fill(search.none, { term: result.term })}
++          </p>
++        );
+       }
+       return <SuggestionList products={result.items.products} term={result.term} />;
+   }
+@@ -195,6 +206,7 @@ function SuggestionList({ products, term, stale = false }: SuggestionListProps)
+ }
+ 
+ function SuggestionLink({ product, term }: { product: PredictiveSearchProductItem; term: string }) {
++  const formatPrice = usePrice();
+   const variant = product.selectedOrFirstAvailableVariant;
+   const image = variant?.image ?? null;
+ 
+diff --git a/app/lib/collection.ts b/app/lib/collection.ts
+index a12a4cfa5945d38c0e35d821c820425ec9177ad1..578a741286b9afaff4187e620238d328a3e5a7b7 100644
+--- a/app/lib/collection.ts
++++ b/app/lib/collection.ts
+@@ -30,6 +30,10 @@ export const COLLECTION_QUERY = gql(
+         handle
+         title
+         description
++        seo {
++          title
++          description
++        }
+         image {
+           url
+           altText
+diff --git a/app/lib/env.ts b/app/lib/env.ts
+index 45ea8fe38b446fae36dda35e9bbb400113cc43bb..75f0667d20b145686ecd554602a3860625d65469 100644
+--- a/app/lib/env.ts
++++ b/app/lib/env.ts
+@@ -9,6 +9,12 @@ export type Env = {
+   PUBLIC_CUSTOMER_ACCOUNT_API_CLIENT_ID?: string;
+   SESSION_SECRET?: string;
+   SHOP_ID?: string;
++  SHOPIFY_ADMIN_STORE_DOMAIN?: string;
++  SHOPIFY_ADMIN_CLIENT_ID?: string;
++  SHOPIFY_ADMIN_CLIENT_SECRET?: string;
++  RESEND_API_KEY?: string;
++  CONTACT_TO_EMAIL?: string;
++  CONTACT_FROM_EMAIL?: string;
+ };
+ 
+ export const envContext = createContext<Env>();
+diff --git a/app/lib/home-hero.ts b/app/lib/home-hero.ts
+deleted file mode 100644
+index c746062db7a0cded97657deb3290ec83555d9009..0000000000000000000000000000000000000000
+--- a/app/lib/home-hero.ts
++++ /dev/null
+@@ -1,39 +0,0 @@
+-type HeroImage = { url: string; altText: string | null };
+-
+-type HeroCollection = {
+-  title: string;
+-  handle: string;
+-  description: string;
+-  image: HeroImage | null;
+-  products: { nodes: readonly { featuredImage: HeroImage | null }[] };
+-};
+-
+-export type HomeHeroData = {
+-  heading: string;
+-  description: string | null;
+-  image: HeroImage | null;
+-  to: string;
+-};
+-
+-/**
+- * Builds the homepage hero from the first collection passed in (the home query
+- * requests the most recently updated one). Its title, description, and image
+- * stay together, with its first product image as the image fallback. Without a
+- * collection, the hero shows the shop name and links to the collections index.
+- */
+-export function selectHomeHero(
+-  collections: readonly HeroCollection[],
+-  shopName: string,
+-): HomeHeroData {
+-  const collection = collections[0];
+-  if (!collection) {
+-    return { heading: shopName, description: null, image: null, to: "/collections" };
+-  }
+-
+-  return {
+-    heading: collection.title,
+-    description: collection.description.trim() || null,
+-    image: collection.image ?? collection.products.nodes[0]?.featuredImage ?? null,
+-    to: `/collections/${collection.handle}`,
+-  };
+-}
+diff --git a/app/lib/money.ts b/app/lib/money.ts
+index c3c9cf2f21e0b1373e0162a4416164dae2939a0b..1e48d702aa85af663b9cf4d85179f8a55ebc6141 100644
+--- a/app/lib/money.ts
++++ b/app/lib/money.ts
+@@ -2,6 +2,10 @@ import { formatMoney, type MoneyV2 } from "@shopify/hydrogen";
+ 
+ export const DEFAULT_MONEY_LOCALE = "en-US";
+ 
++/** Arabic pages keep Western digits, as the checkout does. */
++export const moneyLocale = (language: string) =>
++  language === "AR" ? "ar-AE-u-nu-latn" : DEFAULT_MONEY_LOCALE;
++
+ export function formatPrice(money: MoneyV2, locale = DEFAULT_MONEY_LOCALE): string {
+   return formatMoney(money, { locale }).toString();
+ }
+diff --git a/app/lib/predictive-search.ts b/app/lib/predictive-search.ts
+index 70cc640d1cba1590748085f29d8f652da90fcfd8..0fce587c6de3beec79d374f1b25d88f0fb5048ef 100644
+--- a/app/lib/predictive-search.ts
++++ b/app/lib/predictive-search.ts
+@@ -1,5 +1,8 @@
+ import type { PredictiveSearchStatus } from "@shopify/hydrogen";
+ 
++import type { Texts } from "~/content";
++import { fill } from "~/lib/content";
++
+ type SuggestionSummary = {
+   status: PredictiveSearchStatus;
+   result: { term: string; items: { products: readonly unknown[] } };
+@@ -10,9 +13,12 @@ type SuggestionSummary = {
+  * announced: the store flips to `loading` on every keystroke, and announcing
+  * that would talk over the typist.
+  */
+-export function describeSuggestions({ status, result }: SuggestionSummary): string {
++export function describeSuggestions(
++  { status, result }: SuggestionSummary,
++  texts: Pick<Texts["search"], "none" | "count">,
++): string {
+   if (status !== "success") return "";
+   const count = result.items.products.length;
+-  if (count === 0) return `No suggestions for “${result.term}”`;
+-  return `${count} ${count === 1 ? "suggestion" : "suggestions"} for “${result.term}”`;
++  if (count === 0) return fill(texts.none, { term: result.term });
++  return fill(texts.count, { count, term: result.term });
+ }
+diff --git a/app/lib/root-layout.ts b/app/lib/root-layout.ts
+index 1172a194550c1a6a75b3006dd02f7010f0d01444..056558a35aacf9c57fda06b04c3ea1d409f491ea 100644
+--- a/app/lib/root-layout.ts
++++ b/app/lib/root-layout.ts
+@@ -1,5 +1,6 @@
+ import { gql, type StorefrontApi, type StorefrontClient } from "@shopify/hydrogen";
+ 
++import { menuPath } from "~/lib/links";
+ import { normalizeStorefrontShop, type StorefrontShop } from "~/lib/storefront-shop";
+ 
+ export const ROOT_LAYOUT_QUERY = gql(`
+@@ -8,6 +9,25 @@ export const ROOT_LAYOUT_QUERY = gql(`
+     shop {
+       id
+       name
++      primaryDomain {
++        host
++      }
++      privacyPolicy {
++        handle
++        title
++      }
++      refundPolicy {
++        handle
++        title
++      }
++      shippingPolicy {
++        handle
++        title
++      }
++      termsOfService {
++        handle
++        title
++      }
+       brand {
+         logo {
+           alt
+@@ -24,6 +44,25 @@ export const ROOT_LAYOUT_QUERY = gql(`
+         supportedDigitalWallets
+       }
+     }
++    headerMenu: menu(handle: "main-menu") {
++      items {
++        id
++        title
++        url
++        items {
++          id
++          title
++          url
++        }
++      }
++    }
++    footerMenu: menu(handle: "footer") {
++      items {
++        id
++        title
++        url
++      }
++    }
+     localization {
+       country {
+         currency {
+@@ -36,9 +75,29 @@ export const ROOT_LAYOUT_QUERY = gql(`
+ 
+ export type RootLayoutQueryResult = StorefrontApi.ResultOf<typeof ROOT_LAYOUT_QUERY>;
+ 
++export type MenuLink = { id: string; title: string; to: string; items: MenuLink[] };
++
++type MenuItem = {
++  id: string;
++  title: string;
++  url?: string | null;
++  items?: readonly MenuItem[];
++};
++
++const toMenu = (items: readonly MenuItem[] | undefined, hosts: string[]): MenuLink[] =>
++  (items ?? []).map(({ id, title, url, items: children }) => ({
++    id,
++    title,
++    to: menuPath(url ?? "/", hosts),
++    items: toMenu(children, hosts),
++  }));
++
+ type RootLayoutLoaderData = {
+   shopId: string;
+   shopInfo: StorefrontShop;
++  /** Shopify → Content → Menus: "Main menu" and "Footer menu". */
++  menus: { header: MenuLink[]; footer: MenuLink[] };
++  policies: { title: string; to: string }[];
+   // Browse events carry no price, so shopify.js reads their currency from
+   // window.Shopify.currency.active. The cart tracker only sets that once a cart exists,
+   // so the bootstrap needs it up front.
+@@ -47,6 +106,7 @@ type RootLayoutLoaderData = {
+ 
+ export async function loadRootLayout(
+   storefrontClient: Pick<StorefrontClient, "graphql">,
++  storeHosts: string[] = [],
+ ): Promise<RootLayoutLoaderData> {
+   const layoutResult = await storefrontClient.graphql(ROOT_LAYOUT_QUERY);
+ 
+@@ -59,10 +119,21 @@ export async function loadRootLayout(
+   // Upstream error details are logged above, not exposed through the boundary.
+   if (!layoutResult.data) throw new Error("Root layout data is unavailable.");
+ 
+-  const { shop, localization } = layoutResult.data;
++  const { shop, localization, headerMenu, footerMenu } = layoutResult.data;
++  const hosts = [shop.primaryDomain?.host, ...storeHosts].filter((host) => host !== undefined);
++  const policies = [
++    shop.privacyPolicy,
++    shop.refundPolicy,
++    shop.shippingPolicy,
++    shop.termsOfService,
++  ];
+   return {
+     shopId: shop.id,
+     shopInfo: normalizeStorefrontShop(shop),
++    menus: { header: toMenu(headerMenu?.items, hosts), footer: toMenu(footerMenu?.items, hosts) },
++    policies: policies.flatMap((policy) =>
++      policy ? [{ title: policy.title, to: `/policies/${policy.handle}` }] : [],
++    ),
+     currency: localization.country.currency.isoCode,
+   };
+ }
+diff --git a/app/lib/shop.ts b/app/lib/shop.ts
+index 5961dd0847530c0fdfee28662855b0e9aef27715..2f8523204e83aaa2f4542b83ef121e5ea3910fdb 100644
+--- a/app/lib/shop.ts
++++ b/app/lib/shop.ts
+@@ -18,16 +18,20 @@ import { defineShopifyI18n } from "@shopify/hydrogen";
+ // It points at Shopify's public Hydrogen Preview store as an EXAMPLE — replace it
+ // or set PUBLIC_STORE_DOMAIN. (mock.shop is a different data source.)
+ // ─────────────────────────────────────────────────────────────────────────────
+-import type { ShopAnalytics, ShopifyScriptsShop } from "@shopify/hydrogen";
++import type { ShopAnalytics, ShopifyLocale, ShopifyScriptsShop } from "@shopify/hydrogen";
++
++import { defaultLocale, otherLocales } from "~/site.config";
+ 
+ export const storefrontConfig = {
+   storeDomain: "hydrogen-preview.myshopify.com", // ← default; or set PUBLIC_STORE_DOMAIN
+ } as const;
+ 
+-// Single-locale storefront: every request resolves to the default locale. Add
+-// `routing` here to serve more locales by path prefix or hostname.
++// The languages and countries come from `site.config.ts`.
+ export const i18n = defineShopifyI18n({
+-  defaultLocale: { country: "US", language: "EN" },
++  defaultLocale,
++  ...(otherLocales.length > 0
++    ? { routing: { type: "pathname" as const, locales: otherLocales } }
++    : {}),
+ });
+ 
+ // Real store iff a private Storefront API token is available and the store isn't
+@@ -100,11 +104,12 @@ export function resolveShopIdentity(
+ }
+ 
+ // Use Shopify's default consent banner and Customer Privacy behavior.
+-export const analyticsConsent = {
+-  mode: "default-banner",
+-  country: "US",
+-  language: "EN",
+-} as const;
++// Its texts are edited in Shopify → Settings → Customer privacy.
++export const analyticsConsent = ({
++  country,
++  language,
++}: Pick<ShopifyLocale, "country" | "language">) =>
++  ({ mode: "default-banner", country, language }) as const;
+ 
+ // Private Storefront API token for SSR requests. Read from the worker environment
+ // so a standalone clone supplies it via .env / Oxygen bindings. Never commit a
+diff --git a/app/lib/sitemap.ts b/app/lib/sitemap.ts
+index b84e6cd3f1870098685d553d170d331af96ed1cc..f6109dd7727a529b499b730157b5bf167eff10fd 100644
+--- a/app/lib/sitemap.ts
++++ b/app/lib/sitemap.ts
+@@ -1,5 +1,7 @@
+ import {
+   getStandardRoute,
++  getLocalizedHref,
++  getSupportedLocales,
+   gql,
+   StorefrontApiError,
+   type GraphQLFormattedError,
+@@ -9,6 +11,7 @@ import {
+ import type { SitemapType } from "@shopify/hydrogen/storefront-api-types";
+ 
+ import { routeTemplates } from "./route-templates";
++import { i18n } from "./shop";
+ 
+ /** A resource type with a child sitemap: its API type, its path, and whether entries carry `lastmod`. */
+ type SitemapResource = {
+@@ -35,6 +38,12 @@ const SITEMAP_TYPES = {
+       getStandardRoute(routeTemplates, "collection", { collectionHandle: handle }, options),
+     lastmod: true,
+   },
++  pages: {
++    type: "PAGE",
++    path: (handle, options) =>
++      getStandardRoute(routeTemplates, "page", { pageHandle: handle }, options),
++    lastmod: true,
++  },
+ } satisfies Record<string, SitemapResource>;
+ 
+ // The child sitemap for the template's own pages that no Storefront API resource stands for: the
+@@ -45,6 +54,10 @@ const STATIC_SITEMAP = "static";
+ const staticPaths = ({ pathPrefix }: StandardRouteOptions) => [
+   pathPrefix || "/",
+   getStandardRoute(routeTemplates, "collectionList", {}, { pathPrefix }),
++  `${pathPrefix}/collections/all`,
++  `${pathPrefix}/pages/about`,
++  `${pathPrefix}/pages/contact`,
++  `${pathPrefix}/pages/faq`,
+ ];
+ 
+ const FIRST_PAGE = 1;
+@@ -111,15 +124,19 @@ async function indexResponse({
+   if (errorResponse) return errorResponse;
+ 
+   const { origin } = new URL(request.url);
+-  const locations = [
+-    `${origin}/sitemap-${STATIC_SITEMAP}.xml`,
++  const paths = [
++    `/sitemap-${STATIC_SITEMAP}.xml`,
+     ...results.flatMap(({ pathType, result }) =>
+       Array.from(
+         { length: pagesCount(result.data) },
+-        (_, index) => `${origin}/sitemap-${pathType}.xml?page=${index + FIRST_PAGE}`,
++        (_, index) => `/sitemap-${pathType}.xml?page=${index + FIRST_PAGE}`,
+       ),
+     ),
+   ];
++  // Each language has its own child sitemaps, under its prefix.
++  const locations = getSupportedLocales(i18n).flatMap((locale) =>
++    paths.map((path) => `${origin}${getLocalizedHref(path, { i18n, locale })}`),
++  );
+ 
+   return xmlResponse(`<?xml version="1.0" encoding="UTF-8"?>
+ <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+diff --git a/app/lib/storefront.ts b/app/lib/storefront.ts
+index 78be53e6082e6d1bc3887801a98ac012990bcc35..ec79b3fbfb869d33dd272a68aec21d50347bd51d 100644
+--- a/app/lib/storefront.ts
++++ b/app/lib/storefront.ts
+@@ -1,5 +1,6 @@
+ import {
+   type CacheInstance,
++  type CachingStrategy,
+   createShopifyRequestContext,
+   createStorefrontClient,
+   type PublicStorefrontClient,
+@@ -19,7 +20,10 @@ import {
+ 
+ // Real store: private token + trusted buyer IP. mock.shop: tokenless public
+ // access (it is auth-free and rejects any private token, even a placeholder).
+-export type RequestStorefrontClient = RequestScopedPrivateStorefrontClient | PublicStorefrontClient;
++type CacheOptions = { cache?: CachingStrategy };
++
++export type RequestStorefrontClient =
++  RequestScopedPrivateStorefrontClient<CacheOptions> | PublicStorefrontClient<CacheOptions>;
+ 
+ export function createRequestStorefrontClient(
+   request: Request,
+diff --git a/app/root.tsx b/app/root.tsx
+index 3668fa158844b38e640812900cdab1e8eb2b9447..60330f0e5e0431f71ad4c285e4a13f1eacc8ae04 100644
+--- a/app/root.tsx
++++ b/app/root.tsx
+@@ -7,7 +7,6 @@ import {
+ import { LocaleProvider, ShopifyScripts } from "@shopify/hydrogen/react";
+ import type { ReactNode } from "react";
+ import {
+-  isRouteErrorResponse,
+   Links,
+   Meta,
+   Outlet,
+@@ -19,12 +18,14 @@ import {
+ 
+ import { CartAnalyticsTracker, PageViewedTracker } from "~/components/AnalyticsTrackers";
+ import { AnnouncementBar } from "~/components/AnnouncementBar";
++import { ErrorMessage, errorStatus } from "~/components/ErrorMessage";
+ import { CartDrawer } from "~/components/CartDrawer";
+ import { Footer } from "~/components/Footer";
+ import { Header } from "~/components/Header";
+ import { SearchDrawer } from "~/components/SearchDrawer";
+ import { CartProvider } from "~/lib/cart";
+ import { cartHandlers } from "~/lib/cart-handlers";
++import { loadSiteContent } from "~/lib/content";
+ import { useNonce } from "~/lib/csp";
+ import { createRequestCustomerAccount, customerAccountContext } from "~/lib/customer-account";
+ import { envContext } from "~/lib/env";
+@@ -33,8 +34,10 @@ import { loadRootLayout } from "~/lib/root-layout";
+ import { routeTemplates } from "~/lib/route-templates";
+ import { toRoutedRequest } from "~/lib/routed-request";
+ import { createEphemeralSessionManager } from "~/lib/session";
+-import { analyticsConsent, resolveShopIdentity } from "~/lib/shop";
++import { analyticsConsent, getStoreDomain, resolveShopIdentity } from "~/lib/shop";
++import { useTexts } from "~/lib/site";
+ import { createRequestStorefrontClient, storefrontClientContext } from "~/lib/storefront";
++import { WishlistProvider } from "~/lib/wishlist";
+ import { cacheContext, waitUntilContext } from "~/lib/worker-context";
+ 
+ import type { Route } from "./+types/root";
+@@ -42,13 +45,10 @@ import type { loader as cartLoader } from "./routes/cart";
+ 
+ import appStylesHref from "./app.css?url";
+ 
+-export const links: Route.LinksFunction = () => [
+-  { rel: "stylesheet", href: appStylesHref },
+-  { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+-];
++export const links: Route.LinksFunction = () => [{ rel: "stylesheet", href: appStylesHref }];
+ 
+ export const middleware: Route.MiddlewareFunction[] = [
+-  async ({ context, request: rawRequest, url }, next) => {
++  async ({ context, params, request: rawRequest, url }, next) => {
+     const request = toRoutedRequest(rawRequest, url);
+     const env = context.get(envContext);
+     const storefrontClient = createRequestStorefrontClient(
+@@ -79,7 +79,11 @@ export const middleware: Route.MiddlewareFunction[] = [
+     context.set(storefrontClientContext, storefrontClient);
+     context.set(customerAccountContext, customerAccount?.customerAccount ?? null);
+ 
+-    const response = await next();
++    let response = await next();
++    // A first path segment that is not one of the site's languages: not a page.
++    if (isUnknownLocale(params, storefrontClient.locale) && response.status === 200) {
++      response = new Response(response.body, { status: 404, headers: response.headers });
++    }
+     const sessionHeaders = new Headers((await sessionManager.commit?.()) ?? undefined);
+     for (const [name, value] of sessionHeaders) response.headers.append(name, value);
+     if (response.status === 404) {
+@@ -97,27 +101,46 @@ export const middleware: Route.MiddlewareFunction[] = [
+   },
+ ];
+ 
+-export const loader = withStorefrontRateLimit(async ({ context }: Route.LoaderArgs) => {
+-  const env = context.get(envContext);
+-  const storefrontClient = context.get(storefrontClientContext);
+-  const layout = await loadRootLayout(storefrontClient);
++const isUnknownLocale = (params: { locale?: string }, locale: { pathPrefix: string }) =>
++  Boolean(params.locale) && !locale.pathPrefix;
+ 
+-  return {
+-    shopInfo: layout.shopInfo,
+-    shopIdentity: resolveShopIdentity(env, layout.shopId),
+-    currency: layout.currency,
+-    locale: storefrontClient.locale,
+-  };
+-});
++export const loader = withStorefrontRateLimit(
++  async ({ context, params, url }: Route.LoaderArgs) => {
++    const env = context.get(envContext);
++    const storefrontClient = context.get(storefrontClientContext);
++    const [layout, content] = await Promise.all([
++      loadRootLayout(storefrontClient, [getStoreDomain(env)]),
++      loadSiteContent(storefrontClient),
++    ]);
++
++    return {
++      content,
++      brand: content.settings.brand.name || layout.shopInfo.name,
++      origin: url.origin,
++      unknownLocale: isUnknownLocale(params, storefrontClient.locale),
++      menus: layout.menus,
++      policies: layout.policies,
++      shopInfo: layout.shopInfo,
++      shopIdentity: resolveShopIdentity(env, layout.shopId),
++      currency: layout.currency,
++      locale: storefrontClient.locale,
++    };
++  },
++);
+ 
+ export function Layout({ children }: { children: ReactNode }) {
+   const nonce = useNonce();
+   const navigate = useNavigate();
+   // Absent when the root loader failed (error page only).
+   const rootData = useRouteLoaderData<typeof loader>("root");
++  const texts = useTexts();
++  const icon = rootData?.content.settings.brand.icon;
+ 
+   return (
+-    <html lang={rootData ? getHtmlLang(rootData.locale.language) : "en"}>
++    <html
++      lang={rootData ? getHtmlLang(rootData.locale.language) : "en"}
++      dir={rootData?.locale.language === "AR" ? "rtl" : "ltr"}
++    >
+       <head>
+         <meta charSet="utf-8" />
+         <meta name="viewport" content="width=device-width, initial-scale=1" />
+@@ -128,20 +151,21 @@ export function Layout({ children }: { children: ReactNode }) {
+             shop={rootData.shopIdentity.scriptShop}
+             analytics={{ channel: rootData.shopIdentity.analyticsShop.channel }}
+             shopifyAnalytics={rootData.shopIdentity.shopifyAnalytics}
+-            consent={analyticsConsent}
++            consent={analyticsConsent(rootData.locale)}
+             navigate={navigate}
+             routes={routeTemplates}
+           />
+         ) : null}
+         <Meta />
+         <Links />
++        <link rel="icon" href={icon?.url ?? "/favicon.svg"} />
+       </head>
+       <body className="bg-surface text-on-surface font-body flex min-h-svh flex-col antialiased">
+         <a
+           href="#main-content"
+           className="focus-visible:bg-interactive focus-visible:text-interactive-text sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:start-4 focus-visible:top-4 focus-visible:z-50 focus-visible:rounded focus-visible:px-4 focus-visible:py-2"
+         >
+-          Skip to content
++          {texts.nav.skip}
+         </a>
+         {children}
+         <ScrollRestoration nonce={nonce} />
+@@ -151,61 +175,50 @@ export function Layout({ children }: { children: ReactNode }) {
+   );
+ }
+ 
+-export default function App({ loaderData }: Route.ComponentProps) {
++type RootData = Route.ComponentProps["loaderData"];
++
++/** Header, page and footer, with the cart and wishlist behind them. */
++function Shell({ data, children }: { data: RootData; children: ReactNode }) {
+   // Only /cart reads the cart on the server, so other routes don't mark their responses as
+   // personalized. Everywhere else the provider loads the cart in the browser.
+   const cartRoute = useRouteLoaderData<typeof cartLoader>("routes/cart");
+ 
+   return (
+-    // Keeps cart and predictive search requests under the locale's path prefix once the i18n
+-    // definition in `lib/shop.ts` serves more than one locale.
+-    <LocaleProvider locale={loaderData.locale}>
++    // Keeps cart and predictive search requests under the language's path prefix.
++    <LocaleProvider locale={data.locale}>
+       <CartProvider initialData={cartRoute?.cartData}>
+-        <PageViewedTracker />
+-        <CartAnalyticsTracker />
+-        <AnnouncementBar />
+-        <Header shopInfo={loaderData.shopInfo} />
+-        <Outlet />
+-        <Footer shopInfo={loaderData.shopInfo} />
+-        <CartDrawer />
+-        <SearchDrawer />
++        <WishlistProvider>
++          <PageViewedTracker />
++          <CartAnalyticsTracker />
++          <AnnouncementBar />
++          <Header shopInfo={data.shopInfo} menu={data.menus.header} />
++          {children}
++          <Footer shopInfo={data.shopInfo} menu={data.menus.footer} policies={data.policies} />
++          <CartDrawer />
++          <SearchDrawer />
++        </WishlistProvider>
+       </CartProvider>
+     </LocaleProvider>
+   );
+ }
+ 
+-const STATUS_COPY: Partial<Record<number, { message: string; details: string }>> = {
+-  404: { message: "404", details: "The requested page could not be found." },
+-  429: { message: "Too many requests", details: "Please try again later." },
+-};
++export default function App({ loaderData }: Route.ComponentProps) {
++  return (
++    <Shell data={loaderData}>{loaderData.unknownLocale ? <ErrorMessage /> : <Outlet />}</Shell>
++  );
++}
+ 
+ export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {
+-  let message = "Oops!";
+-  let details = "An unexpected error occurred.";
+-  let stack: string | undefined;
+-
+-  if (isRouteErrorResponse(error)) {
+-    const copy = STATUS_COPY[error.status];
+-    message = copy?.message ?? "Error";
+-    details = copy?.details ?? (error.statusText || details);
+-  } else if (import.meta.env.DEV && error && error instanceof Error) {
+-    details = error.message;
+-    stack = error.stack;
+-  }
+-
+-  return (
+-    <main
+-      id="main-content"
+-      tabIndex={-1}
+-      className="max-w-page px-margin mx-auto w-full flex-1 py-12"
+-    >
+-      <h1 className="type-display text-on-surface">{message}</h1>
+-      <p className="text-on-surface-secondary mt-4">{details}</p>
+-      {stack ? (
+-        <pre className="border-border mt-6 w-full overflow-x-auto rounded border p-4 text-sm">
+-          <code>{stack}</code>
+-        </pre>
+-      ) : null}
+-    </main>
++  const rootData = useRouteLoaderData<typeof loader>("root");
++  const stack = import.meta.env.DEV && error instanceof Error ? error.stack : undefined;
++  const status = errorStatus(error);
++  const message = <ErrorMessage status={status} stack={stack} />;
++  // Without the root data (the store can't be reached) there is no header to show.
++  return rootData ? (
++    <Shell data={rootData}>{message}</Shell>
++  ) : (
++    <LocaleProvider locale={{ language: "EN", country: "US", pathPrefix: "" }}>
++      {message}
++    </LocaleProvider>
+   );
+ }
+diff --git a/app/routes.ts b/app/routes.ts
+index 30b5e6f3d77d9f80a5678ccfaa45b834acd92345..3dee4cd61fe43f65d593a05963988f0066ca23d5 100644
+--- a/app/routes.ts
++++ b/app/routes.ts
+@@ -1,4 +1,6 @@
+-import type { RouteConfig } from "@react-router/dev/routes";
++import { prefix, type RouteConfig } from "@react-router/dev/routes";
+ import { flatRoutes } from "@react-router/fs-routes";
+ 
+-export default flatRoutes() satisfies RouteConfig;
++// Every page also lives under its language prefix (/ar-ae). `root.tsx` answers
++// 404 for a prefix that is not in `site.config.ts`.
++export default prefix(":locale?", await flatRoutes()) satisfies RouteConfig;
+diff --git a/app/routes/_index.tsx b/app/routes/_index.tsx
+index c951b0272bea8d7f0d45c697721a4c7c2959d729..0997db399a87f674508057b1090666db6ac2851e 100644
+--- a/app/routes/_index.tsx
++++ b/app/routes/_index.tsx
+@@ -1,55 +1,44 @@
+ import { gql, withStorefrontRateLimit } from "@shopify/hydrogen";
+-import { Link, useRouteLoaderData } from "react-router";
+ 
+-import {
+-  CollectionCard,
+-  COLLECTION_CARD_FRAGMENT,
+-  type CollectionCardData,
+-} from "~/components/CollectionCard";
++import { COLLECTION_CARD_FRAGMENT, type CollectionCardData } from "~/components/CollectionCard";
+ import { HomeHero } from "~/components/HomeHero";
+-import { ProductCard, PRODUCT_CARD_FRAGMENT, type ProductCardData } from "~/components/ProductCard";
+-import { selectHomeHero } from "~/lib/home-hero";
++import { CategoryGrid, ProductRow, StoryBlock, VideoBlock } from "~/components/HomeSections";
++import { PRODUCT_CARD_FRAGMENT } from "~/components/ProductCard";
++import { loadPage } from "~/lib/content";
++import { pageMeta } from "~/lib/seo";
+ import { storefrontClientContext } from "~/lib/storefront";
+-import {
+-  FALLBACK_SHOP_NAME,
+-  formatPageTitle,
+-  getShopNameFromRootMatch,
+-} from "~/lib/storefront-shop";
+-import type { loader as rootLoader } from "~/root";
+ 
+ import type { Route } from "./+types/_index";
+ 
+ const HOME_QUERY = gql(
+   `
+-    query Home($country: CountryCode, $language: LanguageCode)
+-    @inContext(country: $country, language: $language) {
+-      products(first: 8, sortKey: CREATED_AT, reverse: true) {
++    query Home(
++      $collection: String!
++      $collectionIds: [ID!]!
++      $country: CountryCode
++      $language: LanguageCode
++    ) @inContext(country: $country, language: $language) {
++      collection(handle: $collection) {
++        products(first: 8) {
++          nodes {
++            ...ProductCard
++          }
++        }
++      }
++      newest: products(first: 8, sortKey: CREATED_AT, reverse: true) {
+         nodes {
+           ...ProductCard
+         }
+       }
+-      collections(first: 3) {
+-        nodes {
++      chosen: nodes(ids: $collectionIds) {
++        __typename
++        ... on Collection {
+           ...CollectionCard
+         }
+       }
+-      heroCollections: collections(first: 1, sortKey: UPDATED_AT, reverse: true) {
++      collections(first: 3, sortKey: UPDATED_AT, reverse: true) {
+         nodes {
+-          title
+-          handle
+-          description
+-          image {
+-            url
+-            altText
+-          }
+-          products(first: 1) {
+-            nodes {
+-              featuredImage {
+-                url
+-                altText
+-              }
+-            }
+-          }
++          ...CollectionCard
+         }
+       }
+     }
+@@ -57,117 +46,53 @@ const HOME_QUERY = gql(
+   [PRODUCT_CARD_FRAGMENT, COLLECTION_CARD_FRAGMENT],
+ );
+ 
+-export function meta({ matches }: Route.MetaArgs) {
+-  const shopName = getShopNameFromRootMatch(matches[0]);
+-  return [
+-    { title: formatPageTitle("Home", shopName) },
+-    {
+-      name: "description",
+-      content: `Shop new arrivals and featured categories at ${shopName}.`,
+-    },
+-  ];
+-}
+-
+ export const loader = withStorefrontRateLimit(async ({ context }: Route.LoaderArgs) => {
+-  const storefrontClient = context.get(storefrontClientContext);
+-  const { data } = await storefrontClient.graphql(HOME_QUERY);
+-
+-  // New arrivals: the most recently created products (by creation date, not
+-  // publication date), newest first, in the order the Storefront API returns.
+-  const featuredProducts: ProductCardData[] = data?.products.nodes ?? [];
+-  const featuredCollections: CollectionCardData[] = data?.collections.nodes ?? [];
+-  // The hero features the most recently updated collection, independent of the
+-  // category list above.
+-  const heroCollections = data?.heroCollections.nodes ?? [];
++  const client = context.get(storefrontClientContext);
++  const page = await loadPage(client, "home");
++  const { data } = await client.graphql(HOME_QUERY, {
++    variables: {
++      collection: page.products.collection ?? "",
++      collectionIds: page.categories.collections,
++    },
++  });
++  const chosen = data?.chosen.filter((node) => node?.__typename === "Collection") ?? [];
++  const firstCollections = data?.collections.nodes ?? [];
++  const newest = firstCollections[0];
+ 
+   return {
+-    featuredProducts,
+-    featuredCollections,
+-    heroCollections,
++    page,
++    products: data?.collection?.products.nodes ?? data?.newest.nodes ?? [],
++    collections: chosen.length > 0 ? (chosen as CollectionCardData[]) : firstCollections,
++    fallbackImage: newest?.image ?? newest?.products.nodes[0]?.featuredImage ?? null,
+   };
+ });
+ 
+-function NewArrivals({ products }: { products: readonly ProductCardData[] }) {
+-  return (
+-    <section className="bg-surface w-full pt-20 pb-12" aria-labelledby="new-arrivals-heading">
+-      <div className="max-w-page px-margin mx-auto mb-4 flex items-center justify-between gap-4">
+-        <h2 id="new-arrivals-heading" className="type-heading-xl">
+-          New arrivals
+-        </h2>
+-        <Link
+-          to="/collections"
+-          className="min-h-touch-target text-on-surface focus-visible:outline-accent inline-flex items-center gap-1 rounded-sm text-sm font-normal no-underline hover:opacity-70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-opacity"
+-        >
+-          <span>Collections</span>
+-          <span
+-            className="inline-flex size-4 shrink-0 items-center justify-center"
+-            aria-hidden="true"
+-          >
+-            <svg
+-              viewBox="0 0 24 24"
+-              fill="none"
+-              stroke="currentColor"
+-              strokeWidth="1.5"
+-              strokeLinecap="round"
+-              strokeLinejoin="round"
+-              className="size-4"
+-            >
+-              <line x1="5" y1="12" x2="19" y2="12" />
+-              <polyline points="12 5 19 12 12 19" />
+-            </svg>
+-          </span>
+-        </Link>
+-      </div>
+-
+-      {products.length > 0 ? (
+-        <div className="max-w-page px-margin mx-auto contain-paint">
+-          <ul
+-            role="list"
+-            className="grid grid-cols-1 gap-x-1 gap-y-10 md:grid-cols-2 lg:grid-cols-4"
+-          >
+-            {products.map((product) => (
+-              <li key={product.handle}>
+-                <ProductCard product={product} context="collection" />
+-              </li>
+-            ))}
+-          </ul>
+-        </div>
+-      ) : null}
+-    </section>
+-  );
+-}
+-
+-function ShopByCategory({ collections }: { collections: readonly CollectionCardData[] }) {
+-  return (
+-    <section className="w-full py-12" aria-labelledby="category-heading">
+-      <h2 id="category-heading" className="type-heading-xl max-w-page px-margin mx-auto mb-4">
+-        Shop by category
+-      </h2>
+-      {collections.length > 0 ? (
+-        <ul role="list" className="max-w-page px-margin mx-auto grid grid-cols-1 md:grid-cols-3">
+-          {collections.map((collection) => (
+-            <li key={collection.handle}>
+-              <CollectionCard collection={collection} />
+-            </li>
+-          ))}
+-        </ul>
+-      ) : null}
+-    </section>
+-  );
++export function meta({ loaderData, matches, location }: Route.MetaArgs) {
++  const page = loaderData?.page;
++  return pageMeta({
++    matches,
++    location,
++    description: page?.hero.text,
++    image: page?.hero.image,
++    google: page?.google,
++  });
+ }
+ 
+ export default function Home({ loaderData }: Route.ComponentProps) {
+-  const rootData = useRouteLoaderData<typeof rootLoader>("root");
+-  const hero = selectHomeHero(
+-    loaderData.heroCollections,
+-    rootData?.shopInfo.name ?? FALLBACK_SHOP_NAME,
+-  );
++  const { page, products, collections, fallbackImage } = loaderData;
++  const { collection } = page.products;
+ 
+   return (
+     <main className="flex-1" id="main-content" tabIndex={-1}>
+-      <HomeHero hero={hero} />
+-      <NewArrivals products={loaderData.featuredProducts} />
+-      <ShopByCategory collections={loaderData.featuredCollections} />
++      <HomeHero content={page.hero} fallbackImage={fallbackImage} />
++      <ProductRow
++        content={page.products}
++        products={products}
++        link={collection ? `/collections/${collection}` : "/collections/all"}
++      />
++      <StoryBlock content={page.story} />
++      <CategoryGrid content={page.categories} collections={collections} />
++      <VideoBlock content={page.video} />
+     </main>
+   );
+ }
+diff --git a/app/routes/account.tsx b/app/routes/account.tsx
+index 6b29f797168f552e12e32c43fe9e39d915d21eab..7d32036a6008fe0bec981ba9cff9bc21f88a5d85 100644
+--- a/app/routes/account.tsx
++++ b/app/routes/account.tsx
+@@ -1,8 +1,13 @@
+ import { gql } from "@shopify/hydrogen/customer-account";
+-import { Link, useNavigation } from "react-router";
++import { useLocale } from "@shopify/hydrogen/react";
++import { useNavigation } from "react-router";
+ 
++import { Link, useLocalize } from "~/components/Link";
++import { fill } from "~/lib/content";
+ import { customerAccountContext } from "~/lib/customer-account";
+-import { formatPrice } from "~/lib/money";
++import { moneyLocale } from "~/lib/money";
++import { pageMeta } from "~/lib/seo";
++import { siteFromMatch, usePrice, useTexts } from "~/lib/site";
+ 
+ import type { Route } from "./+types/account";
+ 
+@@ -28,7 +33,6 @@ const ACCOUNT_QUERY = gql(`
+           id
+           name
+           processedAt
+-          financialStatus
+           statusPageUrl
+           totalPrice {
+             amount
+@@ -46,13 +50,12 @@ const ACCOUNT_QUERY = gql(`
+   }
+ `);
+ 
+-const dateFormat = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+-
+ const buttonClass =
+   "rounded-button focus-visible:outline-accent inline-flex h-11 items-center justify-center px-5 text-sm font-medium no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]";
+ 
+-export function meta({}: Route.MetaArgs) {
+-  return [{ title: "Account · CORE" }];
++export function meta({ matches, location }: Route.MetaArgs) {
++  const { texts } = siteFromMatch(matches[0]);
++  return pageMeta({ matches, location, title: texts.nav.account, hidden: true });
+ }
+ 
+ export async function loader({ context, url }: Route.LoaderArgs) {
+@@ -75,31 +78,31 @@ export async function loader({ context, url }: Route.LoaderArgs) {
+   try {
+     const { data, errors } = await client.graphql(ACCOUNT_QUERY, { accessToken, variables });
+     if (errors || !data.customer) {
+-      return { status: "error", message: errors?.[0]?.message ?? "Customer not found." } as const;
++      console.error("Account:", errors?.[0]?.message);
++      return { status: "error" } as const;
+     }
+     return { status: "signed-in", customer: data.customer } as const;
+-  } catch {
+-    return {
+-      status: "error",
+-      message: "We couldn't load your account. Try again later.",
+-    } as const;
++  } catch (error) {
++    console.error("Account:", error);
++    return { status: "error" } as const;
+   }
+ }
+ 
+ export default function AccountRoute({ loaderData }: Route.ComponentProps) {
++  const { errors, nav } = useTexts();
+   return (
+     <main
+       id="main-content"
+       tabIndex={-1}
+       className="max-w-page px-margin mx-auto w-full flex-1 py-12"
+     >
+-      <h1 className="type-display text-on-surface mb-8">Account</h1>
++      <h1 className="type-display text-on-surface mb-8">{nav.account}</h1>
+       {loaderData.status === "unavailable" ? <Unavailable /> : null}
+       {loaderData.status === "signed-out" ? <SignIn loginFailed={loaderData.loginFailed} /> : null}
+       {loaderData.status === "error" ? (
+         <>
+           <p role="alert" className="border-border bg-surface-secondary rounded border p-4">
+-            {loaderData.message}
++            {errors.title}. {errors.text}
+           </p>
+           <LogoutForm />
+         </>
+@@ -109,47 +112,47 @@ export default function AccountRoute({ loaderData }: Route.ComponentProps) {
+   );
+ }
+ 
++// Accounts need a real store, SHOP_ID, PUBLIC_CUSTOMER_ACCOUNT_API_CLIENT_ID,
++// SESSION_SECRET and HTTPS (`npm run dev:https` locally).
+ function Unavailable() {
++  const { account: texts } = useTexts();
+   return (
+-    <section className="border-border rounded border p-8" aria-labelledby="unavailable-heading">
+-      <h2 id="unavailable-heading" className="type-heading-md text-on-surface mb-3">
+-        Customer Accounts aren&apos;t set up
+-      </h2>
+-      <p className="text-on-surface-secondary max-w-xl">
+-        Customer Accounts need a real store, <code>SHOP_ID</code>,{" "}
+-        <code>PUBLIC_CUSTOMER_ACCOUNT_API_CLIENT_ID</code>, <code>SESSION_SECRET</code>, and HTTPS
+-        (use <code>npm run dev:https</code> locally).
+-      </p>
+-    </section>
++    <p className="border-border rounded border p-8" data-testid="account-unavailable">
++      {texts.unavailable}
++    </p>
+   );
+ }
+ 
+ function SignIn({ loginFailed }: { loginFailed: boolean }) {
++  const { account: texts } = useTexts();
++  const localize = useLocalize();
+   return (
+     <section className="border-border rounded border p-8" aria-labelledby="sign-in-heading">
+       <h2 id="sign-in-heading" className="type-heading-md text-on-surface mb-3">
+-        Sign in
++        {texts.signIn}
+       </h2>
+-      <p className="text-on-surface-secondary mb-6 max-w-xl">Sign in to see your orders.</p>
++      <p className="text-on-surface-secondary mb-6 max-w-xl">{texts.signInText}</p>
+       {loginFailed ? (
+         <p role="alert" className="border-border bg-surface-secondary mb-6 rounded border p-4">
+-          We couldn&apos;t sign you in. Try again.
++          {texts.signInFailed}
+         </p>
+       ) : null}
+       {/* A plain <a>: the OAuth redirect needs a full page navigation. */}
+-      <a href="/account/login" className={`button-primary ${buttonClass}`}>
+-        Sign in
++      <a href={localize("/account/login")} className={`button-primary ${buttonClass}`}>
++        {texts.signIn}
+       </a>
+     </section>
+   );
+ }
+ 
+ function LogoutForm() {
++  const { account: texts } = useTexts();
++  const localize = useLocalize();
+   // A plain <form>: the logout redirect needs a full page navigation.
+   return (
+-    <form method="post" action="/account/logout" className="mt-6">
++    <form method="post" action={localize("/account/logout")} className="mt-6">
+       <button type="submit" className={`button-outline cursor-pointer ${buttonClass}`}>
+-        Log out
++        {texts.signOut}
+       </button>
+     </form>
+   );
+@@ -158,13 +161,14 @@ function LogoutForm() {
+ type Customer = Extract<Route.ComponentProps["loaderData"], { status: "signed-in" }>["customer"];
+ 
+ function Customer({ customer }: { customer: Customer }) {
++  const { account: texts } = useTexts();
+   const name = [customer.firstName, customer.lastName].filter(Boolean).join(" ");
+ 
+   return (
+     <div className="grid gap-12 lg:grid-cols-[1fr_2fr]">
+       <section aria-labelledby="profile-heading">
+         <h2 id="profile-heading" className="type-heading-md text-on-surface mb-3">
+-          {name || "Your account"}
++          {name || texts.yours}
+         </h2>
+         {customer.emailAddress?.emailAddress ? (
+           <p className="text-on-surface-secondary">{customer.emailAddress.emailAddress}</p>
+@@ -177,20 +181,29 @@ function Customer({ customer }: { customer: Customer }) {
+ }
+ 
+ function Orders({ orders }: { orders: Customer["orders"] }) {
++  const { account: texts, common } = useTexts();
++  const localize = useLocalize();
++  const formatPrice = usePrice();
++  const { language } = useLocale();
++  const dateFormat = new Intl.DateTimeFormat(moneyLocale(language), {
++    dateStyle: "medium",
++    timeZone: "UTC",
++  });
+   const navigation = useNavigation();
+-  const isPaging = navigation.state === "loading" && navigation.location?.pathname === "/account";
++  const isPaging =
++    navigation.state === "loading" && navigation.location?.pathname === localize("/account");
+   const { pageInfo } = orders;
+ 
+   return (
+     <section aria-labelledby="orders-heading">
+       <h2 id="orders-heading" className="type-heading-md text-on-surface mb-4">
+-        Orders
++        {texts.orders}
+       </h2>
+       {orders.nodes.length === 0 ? (
+         <div>
+-          <p className="text-on-surface font-medium">You haven&apos;t placed any orders yet.</p>
++          <p className="text-on-surface font-medium">{texts.noOrders}</p>
+           <Link to="/collections" className={`button-primary mt-6 ${buttonClass}`}>
+-            Start shopping
++            {common.keepShopping}
+           </Link>
+         </div>
+       ) : (
+@@ -205,14 +218,11 @@ function Orders({ orders }: { orders: Customer["orders"] }) {
+                 href={order.statusPageUrl}
+                 className="text-on-surface font-medium underline-offset-4 hover:underline"
+               >
+-                Order {order.name}
++                {fill(texts.order, { number: order.name })}
+               </a>
+               <time dateTime={order.processedAt} className="text-on-surface-secondary text-sm">
+                 {dateFormat.format(new Date(order.processedAt))}
+               </time>
+-              <span className="text-on-surface-secondary text-sm">
+-                {formatStatus(order.financialStatus)}
+-              </span>
+               <span className="text-on-surface ms-auto font-medium">
+                 {formatPrice(order.totalPrice)}
+               </span>
+@@ -221,14 +231,14 @@ function Orders({ orders }: { orders: Customer["orders"] }) {
+         </ul>
+       )}
+       {pageInfo.hasPreviousPage || pageInfo.hasNextPage ? (
+-        <nav aria-label="Orders pagination" className="mt-6 flex justify-between gap-4">
++        <nav aria-label={texts.orders} className="mt-6 flex justify-between gap-4">
+           {pageInfo.hasPreviousPage && pageInfo.startCursor ? (
+             <Link
+               to={`?before=${encodeURIComponent(pageInfo.startCursor)}`}
+               preventScrollReset
+               className={`button-outline ${buttonClass}`}
+             >
+-              Newer orders
++              {texts.newer}
+             </Link>
+           ) : (
+             <span />
+@@ -239,7 +249,7 @@ function Orders({ orders }: { orders: Customer["orders"] }) {
+               preventScrollReset
+               className={`button-outline ${buttonClass}`}
+             >
+-              Older orders
++              {texts.older}
+             </Link>
+           ) : null}
+         </nav>
+@@ -247,9 +257,3 @@ function Orders({ orders }: { orders: Customer["orders"] }) {
+     </section>
+   );
+ }
+-
+-function formatStatus(status: string | null | undefined) {
+-  if (!status) return "";
+-  const text = status.toLowerCase().replaceAll("_", " ");
+-  return text.charAt(0).toUpperCase() + text.slice(1);
+-}
+diff --git a/app/routes/cart.tsx b/app/routes/cart.tsx
+index 6fc3a89e0f93dcdc1c1b4715bd644ebee2202db6..411aaa91b1c5e124779a559f0db2123e4adc9c56 100644
+--- a/app/routes/cart.tsx
++++ b/app/routes/cart.tsx
+@@ -4,11 +4,12 @@ import { useEffect } from "react";
+ 
+ import { publishCartViewed } from "~/components/AnalyticsTrackers";
+ import { CartLineItem } from "~/components/CartDrawer";
++import { Link } from "~/components/Link";
+ import { useCart } from "~/lib/cart";
+ import { cartHandlers } from "~/lib/cart-handlers";
+-import { formatPrice } from "~/lib/money";
++import { pageMeta } from "~/lib/seo";
++import { siteFromMatch, usePrice, useTexts } from "~/lib/site";
+ import { storefrontClientContext } from "~/lib/storefront";
+-import { formatPageTitle, getShopNameFromRootMatch } from "~/lib/storefront-shop";
+ 
+ import type { Route } from "./+types/cart";
+ 
+@@ -19,11 +20,14 @@ export const loader = withStorefrontRateLimit(async ({ context, request }: Route
+   return { cartData: data };
+ });
+ 
+-export function meta({ matches }: Route.MetaArgs) {
+-  return [{ title: formatPageTitle("Cart", getShopNameFromRootMatch(matches[0])) }];
++export function meta({ matches, location }: Route.MetaArgs) {
++  const { texts } = siteFromMatch(matches[0]);
++  return pageMeta({ matches, location, title: texts.cart.title, hidden: true });
+ }
+ 
+ export default function CartRoute() {
++  const { cart: texts, common } = useTexts();
++  const formatPrice = usePrice();
+   const cart = useCart((state) => state.data);
+   const loading = useCart((state) => state.loading);
+   const lines = cart.lines.nodes;
+@@ -39,15 +43,16 @@ export default function CartRoute() {
+       className="max-w-page px-margin mx-auto w-full flex-1 py-12"
+     >
+       <h1 id="cart-page-title" tabIndex={-1} className="type-display text-on-surface mb-8">
+-        Cart
++        {texts.title}
+       </h1>
+-      {loading ? <p className="text-on-surface-secondary">Loading cart…</p> : null}
++      {loading ? <p className="text-on-surface-secondary">{texts.loading}</p> : null}
+       {!loading && lines.length === 0 ? (
+         <div>
+-          <p className="text-on-surface font-medium">Your cart is empty.</p>
+-          <p className="text-on-surface-secondary mt-2 text-sm">
+-            Looks like you haven&apos;t added anything to your cart yet.
+-          </p>
++          <p className="text-on-surface font-medium">{texts.empty}</p>
++          <p className="text-on-surface-secondary mt-2 text-sm">{texts.emptyText}</p>
++          <Link to="/collections/all" className="button-primary button-lg rounded-button mt-6">
++            {common.keepShopping}
++          </Link>
+         </div>
+       ) : null}
+       {lines.length > 0 ? (
+@@ -57,16 +62,14 @@ export default function CartRoute() {
+               <CartLineItem key={line.id} line={line} emptyCartFocusId="cart-page-title" />
+             ))}
+           </ul>
+-          <aside className="border-border h-fit rounded border p-4" aria-label="Cart summary">
++          <aside className="border-border h-fit rounded border p-4" aria-label={texts.summary}>
+             <div className="flex items-center justify-between">
+-              <span className="text-on-surface text-sm font-medium">Estimated total</span>
++              <span className="text-on-surface text-sm font-medium">{texts.total}</span>
+               <span className="text-on-surface text-base font-medium">
+                 {formatPrice(cart.cost.totalAmount)}
+               </span>
+             </div>
+-            <p className="text-on-surface-secondary mt-3 text-xs">
+-              Taxes and shipping calculated at checkout
+-            </p>
++            <p className="text-on-surface-secondary mt-3 text-xs">{texts.note}</p>
+             {cart.checkoutUrl ? (
+               <div className="mt-4 grid gap-3">
+                 <ShopPayButton width="100%" borderRadius="8px" />
+@@ -74,7 +77,7 @@ export default function CartRoute() {
+                   href={cart.checkoutUrl}
+                   className="rounded-button button-primary focus-visible:outline-accent inline-flex h-11 w-full items-center justify-center gap-2 px-4 text-sm font-medium no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+                 >
+-                  Checkout
++                  {texts.checkout}
+                 </a>
+               </div>
+             ) : null}
+diff --git a/app/routes/collections.$handle.tsx b/app/routes/collections.$handle.tsx
+index 2c7ad38dae850b3d1f911b03e59b3d30a28ed608..60f376b53741165aae2f545139fb67defa6b0509 100644
+--- a/app/routes/collections.$handle.tsx
++++ b/app/routes/collections.$handle.tsx
+@@ -1,8 +1,9 @@
+ import { AnalyticsEvent, getSortByValue, withStorefrontRateLimit } from "@shopify/hydrogen";
+ import { CollectionProvider, useCollectionActions } from "@shopify/hydrogen/react";
+ import { useEffect } from "react";
+-import { Link, useLocation, useNavigate, useNavigation, useSearchParams } from "react-router";
++import { useLocation, useNavigate, useNavigation, useSearchParams } from "react-router";
+ 
++import { Breadcrumbs } from "~/components/Breadcrumbs";
+ import {
+   ActiveFilterChips,
+   COLLECTION_SORT_OPTIONS,
+@@ -13,22 +14,25 @@ import {
+   Toolbar,
+   useLoadMore,
+ } from "~/components/CollectionBrowse";
++import { Link } from "~/components/Link";
+ import { ProductCard } from "~/components/ProductCard";
+ import { loadCollectionPage } from "~/lib/collection";
++import { fill } from "~/lib/content";
++import { pageMeta } from "~/lib/seo";
++import { useTexts } from "~/lib/site";
+ import { storefrontClientContext } from "~/lib/storefront";
+-import { formatPageTitle, getShopNameFromRootMatch } from "~/lib/storefront-shop";
+ 
+ import type { Route } from "./+types/collections.$handle";
+ 
+-export function meta({ matches }: Route.MetaArgs) {
+-  const shopName = getShopNameFromRootMatch(matches[0]);
+-  return [
+-    { title: formatPageTitle("Collection", shopName) },
+-    {
+-      name: "description",
+-      content: `Shop the ${shopName} collection page.`,
+-    },
+-  ];
++export function meta({ loaderData, matches, location }: Route.MetaArgs) {
++  const collection = loaderData?.collection;
++  return pageMeta({
++    matches,
++    location,
++    title: collection?.seo.title || collection?.title,
++    description: collection?.seo.description || collection?.description,
++    image: collection?.image,
++  });
+ }
+ 
+ export const loader = withStorefrontRateLimit(
+@@ -57,54 +61,6 @@ function CollectionViewedTracker({ collection }: { collection: CollectionData })
+   return null;
+ }
+ 
+-function BreadcrumbJsonLd({ collection, origin }: { collection: CollectionData; origin: string }) {
+-  const jsonLd = {
+-    "@context": "https://schema.org",
+-    "@type": "BreadcrumbList",
+-    itemListElement: [
+-      {
+-        "@type": "ListItem",
+-        position: 1,
+-        name: "Home",
+-        item: `${origin}/`,
+-      },
+-      {
+-        "@type": "ListItem",
+-        position: 2,
+-        name: collection.title,
+-        item: `${origin}/collections/${collection.handle}`,
+-      },
+-    ],
+-  };
+-
+-  return <script type="application/ld+json">{JSON.stringify(jsonLd)}</script>;
+-}
+-
+-function Breadcrumb({ collection }: { collection: CollectionData }) {
+-  return (
+-    <nav aria-label="Breadcrumb" className="mb-6">
+-      <ol className="text-on-surface-secondary flex items-center gap-1.5 text-sm">
+-        <li>
+-          <Link
+-            to="/"
+-            className="hover:text-on-surface rounded-sm py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current motion-safe:transition-colors"
+-          >
+-            Home
+-          </Link>
+-        </li>
+-        <li aria-hidden="true" className="text-on-surface-secondary">
+-          /
+-        </li>
+-        <li>
+-          <span aria-current="page" className="text-on-surface font-medium">
+-            {collection.title}
+-          </span>
+-        </li>
+-      </ol>
+-    </nav>
+-  );
+-}
+-
+ function CollectionHeader({ collection }: { collection: CollectionData }) {
+   return (
+     <div className="mb-8">
+@@ -158,19 +114,18 @@ function ProductGrid({ products }: { products: readonly ProductNode[] }) {
+ 
+ function EmptyState({ collectionPath }: { collectionPath: string }) {
+   const { reset } = useCollectionActions();
++  const { filters: texts } = useTexts();
+   return (
+     <div className="border-border bg-surface-secondary rounded-card border p-8 text-center">
+-      <h2 className="type-heading-md text-on-surface">No products found</h2>
+-      <p className="text-on-surface-secondary mt-2 text-sm">
+-        Try removing filters to see more products in this collection.
+-      </p>
++      <h2 className="type-heading-md text-on-surface">{texts.none}</h2>
++      <p className="text-on-surface-secondary mt-2 text-sm">{texts.noneTip}</p>
+       <Link
+         to={collectionPath}
+         preventScrollReset
+         onClick={onPlainClick(() => reset({ history: "push" }))}
+         className="rounded-button button-primary focus-visible:outline-accent mt-6 inline-flex h-11 items-center justify-center px-4 text-sm font-medium no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-[color,background-color,border-color,transform] motion-safe:active:scale-[0.97]"
+       >
+-        Clear all filters
++        {texts.clear}
+       </Link>
+     </div>
+   );
+@@ -185,6 +140,7 @@ function CollectionBody({
+   loaderData: Route.ComponentProps["loaderData"];
+   loadMore: LoadMoreState;
+ }) {
++  const { card, filters: texts } = useTexts();
+   const location = useLocation();
+   const navigation = useNavigation();
+   const isUpdating =
+@@ -192,14 +148,14 @@ function CollectionBody({
+     navigation.location?.pathname === location.pathname &&
+     navigation.location.search !== location.search;
+   const collectionPath = `/collections/${loaderData.collection.handle}`;
+-  const countText = `Showing ${nodes.length}`;
++  const countText = fill(card.manyProducts, { count: nodes.length });
+   const defaultSortValue = getSortByValue("COLLECTION_DEFAULT", false);
+ 
+   return (
+     <div className="lg:grid lg:grid-cols-[15rem_1fr] lg:gap-10">
+-      <aside className="hidden lg:block" aria-label="Filters">
++      <aside className="hidden lg:block" aria-label={texts.title}>
+         <div className="sticky top-8">
+-          <h2 className="type-heading-sm text-on-surface mb-2">Filters</h2>
++          <h2 className="type-heading-sm text-on-surface mb-2">{texts.title}</h2>
+           <FacetForm
+             action={collectionPath}
+             availableFilters={loaderData.availableFilters}
+@@ -220,7 +176,7 @@ function CollectionBody({
+           clearAllTo={collectionPath}
+           currencyCode={loaderData.currencyCode}
+         />
+-        <h2 className="sr-only">Products</h2>
++        <h2 className="sr-only">{texts.products}</h2>
+         <div
+           aria-busy={isUpdating}
+           className={`motion-safe:transition-opacity motion-safe:duration-150 ${isUpdating ? "opacity-60" : "opacity-100"}`}
+@@ -233,8 +189,7 @@ function CollectionBody({
+         </div>
+         <LoadMore
+           pageInfo={pageInfo}
+-          loadedCount={nodes.length}
+-          countLabel={`Showing ${nodes.length} products`}
++          countLabel={countText}
+           isLoading={isLoading}
+           onLoad={loadMore}
+         />
+@@ -271,8 +226,9 @@ export default function CollectionRoute({ loaderData }: Route.ComponentProps) {
+       <CollectionViewedTracker collection={collection} />
+       <main className="flex-1" id="main-content" tabIndex={-1}>
+         <div className="max-w-page px-margin mx-auto w-full py-8 md:py-12">
+-          <BreadcrumbJsonLd collection={collection} origin={loaderData.origin} />
+-          <Breadcrumb collection={collection} />
++          <Breadcrumbs
++            trail={[{ title: collection.title, to: `/collections/${collection.handle}` }]}
++          />
+           <CollectionHeader collection={collection} />
+           <CollectionBody loaderData={loaderData} loadMore={loadMore} />
+         </div>
+diff --git a/app/routes/collections._index.tsx b/app/routes/collections._index.tsx
+index a17a42d9cc52f62bcb4666c369d48e20b2c71e5d..bff30e006d389a1367c455ab7f2082406deb736f 100644
+--- a/app/routes/collections._index.tsx
++++ b/app/routes/collections._index.tsx
+@@ -1,114 +1,68 @@
+ import { withStorefrontRateLimit } from "@shopify/hydrogen";
+-import { Link } from "react-router";
+ 
++import { Breadcrumbs } from "~/components/Breadcrumbs";
+ import { CollectionCard } from "~/components/CollectionCard";
++import { PageHeading } from "~/components/PageShell";
+ import { loadCollectionsPage } from "~/lib/collections";
++import { loadPage } from "~/lib/content";
++import { pageMeta } from "~/lib/seo";
++import { useTexts } from "~/lib/site";
+ import { storefrontClientContext } from "~/lib/storefront";
+-import { formatPageTitle, getShopNameFromRootMatch } from "~/lib/storefront-shop";
+ 
+ import type { Route } from "./+types/collections._index";
+ 
+-export function meta({ matches }: Route.MetaArgs) {
+-  const shopName = getShopNameFromRootMatch(matches[0]);
+-  return [
+-    { title: formatPageTitle("Collections", shopName) },
+-    {
+-      name: "description",
+-      content: `Browse all ${shopName} collections.`,
+-    },
+-  ];
++export function meta({ loaderData, matches, location }: Route.MetaArgs) {
++  const page = loaderData?.page;
++  return pageMeta({
++    matches,
++    location,
++    title: page?.top.title,
++    description: page?.top.text,
++    google: page?.google,
++  });
+ }
+ 
+ export const loader = withStorefrontRateLimit(async ({ context, url }: Route.LoaderArgs) => {
+   const storefrontClient = context.get(storefrontClientContext);
+-  return loadCollectionsPage({ storefrontClient, url });
++  const [page, list] = await Promise.all([
++    loadPage(storefrontClient, "collectionList"),
++    loadCollectionsPage({ storefrontClient, url }),
++  ]);
++  return { ...list, page };
+ });
+ 
+ type CollectionNode = Route.ComponentProps["loaderData"]["collections"]["nodes"][number];
+ 
+-function BreadcrumbJsonLd({ origin }: { origin: string }) {
+-  const jsonLd = {
+-    "@context": "https://schema.org",
+-    "@type": "BreadcrumbList",
+-    itemListElement: [
+-      {
+-        "@type": "ListItem",
+-        position: 1,
+-        name: "Home",
+-        item: `${origin}/`,
+-      },
+-      {
+-        "@type": "ListItem",
+-        position: 2,
+-        name: "Collections",
+-        item: `${origin}/collections`,
+-      },
+-    ],
+-  };
+-
+-  return <script type="application/ld+json">{JSON.stringify(jsonLd)}</script>;
+-}
+-
+-function Breadcrumb() {
+-  return (
+-    <nav aria-label="Breadcrumb" className="mb-6">
+-      <ol className="text-on-surface-secondary flex items-center gap-1.5 text-sm">
+-        <li>
+-          <Link
+-            to="/"
+-            className="hover:text-on-surface rounded-sm py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current motion-safe:transition-colors"
+-          >
+-            Home
+-          </Link>
+-        </li>
+-        <li aria-hidden="true" className="text-on-surface-secondary">
+-          /
+-        </li>
+-        <li>
+-          <span aria-current="page" className="text-on-surface font-medium">
+-            Collections
+-          </span>
+-        </li>
+-      </ol>
+-    </nav>
+-  );
+-}
+-
+ function CollectionsGrid({ collections }: { collections: readonly CollectionNode[] }) {
++  const { filters } = useTexts();
+   if (collections.length === 0) {
+     return (
+       <div className="border-border bg-surface-secondary rounded-card border p-8 text-center">
+-        <h2 className="type-heading-md text-on-surface">No collections found</h2>
+-        <p className="text-on-surface-secondary mt-2 text-sm">No collections available.</p>
++        <p className="type-heading-md text-on-surface">{filters.noCollections}</p>
+       </div>
+     );
+   }
+ 
+   return (
+-    <>
+-      <h2 className="sr-only">Browse collections</h2>
+-      <div>
+-        <ul role="list" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+-          {collections.map((collection, index) => (
+-            <li key={collection.handle}>
+-              <CollectionCard collection={collection} priority={index === 0} />
+-            </li>
+-          ))}
+-        </ul>
+-      </div>
+-    </>
++    <div>
++      <ul role="list" className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
++        {collections.map((collection, index) => (
++          <li key={collection.handle}>
++            <CollectionCard collection={collection} priority={index === 0} />
++          </li>
++        ))}
++      </ul>
++    </div>
+   );
+ }
+ 
+ export default function CollectionsRoute({ loaderData }: Route.ComponentProps) {
++  const { top } = loaderData.page;
+   return (
+     <main className="flex-1" id="main-content" tabIndex={-1}>
+       <div className="max-w-page px-margin mx-auto w-full py-8 md:py-12">
+-        <BreadcrumbJsonLd origin={loaderData.origin} />
+-        <Breadcrumb />
+-        <div className="mb-8">
+-          <h1 className="type-display text-on-surface">Collections</h1>
+-        </div>
++        <Breadcrumbs trail={[{ title: top.title, to: "/collections" }]} />
++        <PageHeading title={top.title} text={top.text} />
+         <CollectionsGrid collections={loaderData.collections.nodes} />
+       </div>
+     </main>
+diff --git a/app/routes/products.$handle.tsx b/app/routes/products.$handle.tsx
+index e3d112e3c38b4bd0cadc700f119f461e25907803..797e3a8b0e8c57bc7476f7d9c1661db407c94919 100644
+--- a/app/routes/products.$handle.tsx
++++ b/app/routes/products.$handle.tsx
+@@ -10,14 +10,22 @@ import {
+ } from "@shopify/hydrogen";
+ import { ProductView, ShopPayButton } from "@shopify/hydrogen/react";
+ import { useEffect, useMemo, useState, type MouseEvent } from "react";
+-import { Link, useLocation, useNavigate } from "react-router";
++import { useLocation, useNavigate } from "react-router";
+ 
++import { Breadcrumbs } from "~/components/Breadcrumbs";
++import { Disclosure } from "~/components/Disclosure";
++import { JsonLd } from "~/components/JsonLd";
++import { Link, useLocalize } from "~/components/Link";
+ import { ProductCard, PRODUCT_CARD_FRAGMENT } from "~/components/ProductCard";
++import { RichText } from "~/components/RichText";
++import { WishlistButton } from "~/components/WishlistButton";
+ import { openCartDrawer } from "~/lib/cart-drawer";
+-import { formatPrice, salePercent } from "~/lib/money";
++import { fill } from "~/lib/content";
++import { salePercent } from "~/lib/money";
+ import { ProductProvider, useProductForm } from "~/lib/product";
++import { pageMeta } from "~/lib/seo";
++import { usePrice, useSite, useTexts } from "~/lib/site";
+ import { storefrontClientContext } from "~/lib/storefront";
+-import { formatPageTitle, getShopNameFromRootMatch } from "~/lib/storefront-shop";
+ 
+ import type { Route } from "./+types/products.$handle";
+ 
+@@ -70,6 +78,19 @@ const PRODUCT_QUERY = gql(
+         description
+         descriptionHtml
+         requiresSellingPlan
++        seo {
++          title
++          description
++        }
++        subtitle: metafield(namespace: "custom", key: "subtitle") {
++          value
++        }
++        details: metafield(namespace: "custom", key: "details") {
++          value
++        }
++        delivery: metafield(namespace: "custom", key: "delivery") {
++          value
++        }
+         encodedVariantExistence
+         encodedVariantAvailability
+         featuredImage {
+@@ -140,15 +161,16 @@ const PRODUCT_QUERY = gql(
+   [PRODUCT_VARIANT_FRAGMENT, PRODUCT_CARD_FRAGMENT],
+ );
+ 
+-export function meta({ matches }: Route.MetaArgs) {
+-  const shopName = getShopNameFromRootMatch(matches[0]);
+-  return [
+-    { title: formatPageTitle("Product", shopName) },
+-    {
+-      name: "description",
+-      content: `Shop the ${shopName} product detail page.`,
+-    },
+-  ];
++export function meta({ loaderData, matches, location }: Route.MetaArgs) {
++  const product = loaderData?.product;
++  return pageMeta({
++    matches,
++    location,
++    title: product?.seo.title || product?.title,
++    description: product?.seo.description || product?.description,
++    image: product?.featuredImage,
++    type: "product",
++  });
+ }
+ 
+ export const loader = withStorefrontRateLimit(
+@@ -285,6 +307,7 @@ function ProductGallery({
+   selectedVariant: ProductVariant | null;
+ }) {
+   const images = useGalleryImages(product, selectedVariant);
++  const { product: texts } = useTexts();
+   const primaryImageUrl = images[0]?.url;
+   const [activeIndex, setActiveIndex] = useState(0);
+ 
+@@ -315,7 +338,7 @@ function ProductGallery({
+               key={image.url}
+               role="group"
+               aria-roledescription="slide"
+-              aria-label={`Slide ${index + 1} of ${images.length}`}
++              aria-label={fill(texts.photo, { number: index + 1, total: images.length })}
+               className="w-full shrink-0 snap-center contain-paint md:w-auto md:shrink"
+             >
+               <div className="bg-surface-secondary aspect-square overflow-hidden">
+@@ -338,7 +361,7 @@ function ProductGallery({
+             <div
+               data-slideshow-dots
+               role="group"
+-              aria-label="Slideshow pagination"
++              aria-label={texts.photos}
+               className="flex items-center justify-center gap-2"
+             >
+               {images.map((image, index) => (
+@@ -362,6 +385,8 @@ function PriceBlock({
+   const price = selectedVariant?.price ?? product.priceRange.minVariantPrice;
+   const compareAt = selectedVariant?.compareAtPrice;
+   const percent = salePercent(price, compareAt);
++  const { card, product: texts } = useTexts();
++  const formatPrice = usePrice();
+ 
+   return (
+     <div className="mt-4" data-product-price>
+@@ -369,20 +394,23 @@ function PriceBlock({
+         {compareAt && percent ? (
+           <>
+             <span className="text-sale font-medium">
+-              <span className="sr-only">Sale price: </span>
++              <span className="sr-only">{card.salePrice} </span>
+               {formatPrice(price)}
+             </span>
+             <s className="text-compare text-sm">
+-              <span className="sr-only">Regular price: </span>
++              <span className="sr-only">{card.regularPrice} </span>
+               {formatPrice(compareAt)}
+             </s>
+-            <span className="text-sale text-sm font-medium" aria-label={`Save ${percent}%`}>
++            <span
++              className="text-sale text-sm font-medium"
++              aria-label={fill(texts.save, { percent })}
++            >
+               (-{percent}%)
+             </span>
+           </>
+         ) : (
+           <span className="text-on-surface font-medium">
+-            <span className="sr-only">Price: </span>
++            <span className="sr-only">{card.price} </span>
+             {formatPrice(price)}
+           </span>
+         )}
+@@ -392,6 +420,7 @@ function PriceBlock({
+ }
+ 
+ function InventoryHint({ selectedVariant }: { selectedVariant: ProductVariant | null }) {
++  const { product: texts } = useTexts();
+   if (!selectedVariant) return null;
+   if (!selectedVariant.availableForSale) {
+     return (
+@@ -401,7 +430,7 @@ function InventoryHint({ selectedVariant }: { selectedVariant: ProductVariant |
+             className="bg-critical inline-block h-2 w-2 shrink-0 rounded-full"
+             aria-hidden="true"
+           />
+-          <span className="text-critical font-medium">Out of stock</span>
++          <span className="text-critical font-medium">{texts.outOfStock}</span>
+         </div>
+       </div>
+     );
+@@ -417,7 +446,9 @@ function InventoryHint({ selectedVariant }: { selectedVariant: ProductVariant |
+           className="bg-warning inline-block h-2 w-2 shrink-0 rounded-full"
+           aria-hidden="true"
+         />
+-        <span className="text-warning font-medium">Only {quantity} left in stock</span>
++        <span className="text-warning font-medium">
++          {fill(texts.lowStock, { count: quantity })}
++        </span>
+       </div>
+     </div>
+   );
+@@ -439,6 +470,7 @@ function isPlainActivation(event: MouseEvent<HTMLAnchorElement>) {
+ 
+ function VariantOptions({ product }: { product: ProductData }) {
+   const { options, register } = useProductForm();
++  const { card } = useTexts();
+   const swatches = useMemo(() => buildSwatchLookup(product), [product]);
+   const location = useLocation();
+   const baseParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
+@@ -504,11 +536,11 @@ function VariantOptions({ product }: { product: ProductData }) {
+                     </span>
+                     <span className="sr-only">
+                       {valueName}
+-                      {soldOut ? " (Sold out)" : ""}
++                      {soldOut ? ` (${card.soldOut})` : ""}
+                     </span>
+                   </>
+                 ) : (
+-                  `${valueName}${soldOut ? " (Sold out)" : ""}`
++                  `${valueName}${soldOut ? ` (${card.soldOut})` : ""}`
+                 );
+ 
+                 if (!isCrossProduct && !variantOption.exists) {
+@@ -577,12 +609,13 @@ function QuantitySelector({
+   setQuantity: (quantity: number) => void;
+ }) {
+   const { register } = useProductForm();
++  const { product: texts } = useTexts();
+   const toQuantity = (value: number) => sanitizeQuantity(value, { max: MAX_GRAPHQL_INT });
+ 
+   return (
+     <div className="shrink-0">
+       <label className="text-on-surface mb-2 block text-sm font-medium" htmlFor="quantity">
+-        Quantity
++        {texts.quantity}
+       </label>
+       <div
+         className="quantity-selector-outlined rounded-input inline-flex items-center"
+@@ -591,7 +624,7 @@ function QuantitySelector({
+         <button
+           type="button"
+           className="text-on-surface-secondary hover:text-on-surface inline-flex size-11 items-center justify-center disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[color,transform] motion-safe:active:scale-[0.90]"
+-          aria-label="Decrease quantity"
++          aria-label={texts.less}
+           onClick={() => setQuantity(toQuantity(quantity - 1))}
+           disabled={quantity <= 1}
+         >
+@@ -604,7 +637,7 @@ function QuantitySelector({
+           id="quantity"
+           {...register("quantity", { value: quantity })}
+           className="text-on-surface h-11 w-12 rounded-none border-0 bg-transparent p-0 text-center text-sm"
+-          aria-label="Quantity"
++          aria-label={texts.quantity}
+           onChange={(event) =>
+             setQuantity(toQuantity(Number.parseInt(event.currentTarget.value, 10)))
+           }
+@@ -612,7 +645,7 @@ function QuantitySelector({
+         <button
+           type="button"
+           className="text-on-surface-secondary hover:text-on-surface inline-flex size-11 items-center justify-center disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[color,transform] motion-safe:active:scale-[0.90]"
+-          aria-label="Increase quantity"
++          aria-label={texts.more}
+           onClick={() => setQuantity(toQuantity(quantity + 1))}
+         >
+           <img src="/icons/icon-plus.svg" alt="" className="size-4" aria-hidden="true" />
+@@ -635,7 +668,8 @@ function AddToCart({
+ }) {
+   const { options, register, formProps, errors, pending } = useProductForm();
+   const addable = canAddToCart(product, options);
+-  const buttonText = addable ? "Add to cart" : selectedVariant ? "Sold out" : "Select options";
++  const { card, product: texts } = useTexts();
++  const buttonText = addable ? texts.add : selectedVariant ? card.soldOut : texts.choose;
+ 
+   return (
+     <>
+@@ -694,6 +728,7 @@ function ProductInfo({
+   selectedVariant: ProductVariant | null;
+ }) {
+   const [quantity, setQuantity] = useState(1);
++  const { product: texts } = useTexts();
+ 
+   return (
+     <div className="flex flex-col gap-6 md:sticky md:top-8 md:self-start">
+@@ -703,19 +738,19 @@ function ProductInfo({
+             {product.vendor}
+           </p>
+         ) : null}
+-        <h1 className="type-display text-on-surface">{product.title}</h1>
++        <div className="flex items-start justify-between gap-4">
++          <h1 className="type-display text-on-surface">{product.title}</h1>
++          <WishlistButton product={product} />
++        </div>
++        {product.subtitle?.value ? (
++          <p className="text-on-surface-secondary mt-2">{product.subtitle.value}</p>
++        ) : null}
+         <PriceBlock product={product} selectedVariant={selectedVariant} />
+         <InventoryHint selectedVariant={selectedVariant} />
+       </div>
+ 
+       <span className="sr-only" aria-live="polite" id="inventory-status" />
+ 
+-      {product.description ? (
+-        <div className="type-body-sm text-on-surface-secondary leading-relaxed">
+-          {product.description}
+-        </div>
+-      ) : null}
+-
+       <div data-product-form>
+         <span className="sr-only" aria-live="polite" data-add-to-cart-status />
+         <VariantOptions product={product} />
+@@ -727,29 +762,55 @@ function ProductInfo({
+         />
+       </div>
+ 
+-      <h2 className="sr-only">Product details</h2>
+-      <details className="group border-border border-t border-b" name="product-details" open>
+-        <summary className="marker-hidden text-on-surface hover:text-on-surface-secondary flex cursor-pointer items-center justify-between px-1 py-4 text-sm font-medium">
+-          <span className="text-sm font-medium">Description</span>
+-          <span
+-            className="ms-4 size-4 shrink-0 group-open:rotate-180 motion-safe:transition-transform motion-safe:duration-200"
+-            aria-hidden="true"
+-          >
+-            <img src="/icons/icon-chevron-down.svg" alt="" className="size-4" />
+-          </span>
+-        </summary>
+-        <div className="richtext text-on-surface-secondary px-1 pb-4 text-sm">
+-          {product.descriptionHtml ? (
+-            <div dangerouslySetInnerHTML={{ __html: product.descriptionHtml }} />
+-          ) : (
+-            <p>{product.description}</p>
+-          )}
+-        </div>
+-      </details>
++      <section aria-label={texts.information} className="border-border border-t">
++        {product.descriptionHtml ? (
++          <Disclosure title={texts.description} open>
++            <div
++              className="richtext"
++              dangerouslySetInnerHTML={{ __html: product.descriptionHtml }}
++            />
++          </Disclosure>
++        ) : null}
++        {product.details?.value ? (
++          <Disclosure title={texts.details}>
++            <RichText value={product.details.value} />
++          </Disclosure>
++        ) : null}
++        {product.delivery?.value ? (
++          <Disclosure title={texts.delivery}>
++            <RichText value={product.delivery.value} />
++          </Disclosure>
++        ) : null}
++      </section>
+     </div>
+   );
+ }
+ 
++/** Price and stock for Google's product results. */
++function ProductJsonLd({ product }: { product: ProductData }) {
++  const { brand } = useSite().settings;
++  const variant = product.selectedOrFirstAvailableVariant;
++  const price = variant?.price ?? product.priceRange.minVariantPrice;
++  return (
++    <JsonLd
++      data={{
++        "@type": "Product",
++        name: product.title,
++        description: product.description,
++        image: product.images.nodes.map(({ url }) => url),
++        sku: variant?.sku || undefined,
++        brand: { "@type": "Brand", name: product.vendor || brand.name },
++        offers: {
++          "@type": "Offer",
++          price: price.amount,
++          priceCurrency: price.currencyCode,
++          availability: `https://schema.org/${variant?.availableForSale ? "InStock" : "OutOfStock"}`,
++        },
++      }}
++    />
++  );
++}
++
+ function ProductPageContent({ product }: { product: ProductData }) {
+   const { selectedVariant } = useProductForm();
+ 
+@@ -764,16 +825,17 @@ function ProductPageContent({ product }: { product: ProductData }) {
+ }
+ 
+ function RelatedProducts({ products }: { products: RelatedProduct[] }) {
++  const { product: texts } = useTexts();
+   if (products.length === 0) return null;
+ 
+   return (
+-    <section className="py-4" aria-labelledby="related-products-heading">
++    <section className="pt-4 pb-12" aria-labelledby="related-products-heading">
+       <div className="border-border border-t pt-12">
+         <h2
+           id="related-products-heading"
+           className="type-heading-xl max-w-page px-margin mx-auto mb-8"
+         >
+-          More products
++          {texts.related}
+         </h2>
+         <div className="max-w-page px-margin mx-auto contain-paint">
+           <ul
+@@ -796,6 +858,7 @@ export default function ProductRoute({ loaderData }: Route.ComponentProps) {
+   const { product, relatedProducts } = loaderData;
+   const navigate = useNavigate();
+   const location = useLocation();
++  const localize = useLocalize();
+ 
+   return (
+     <ProductProvider
+@@ -809,7 +872,7 @@ export default function ProductRoute({ loaderData }: Route.ComponentProps) {
+             new URLSearchParams(location.search),
+           ),
+         );
+-        void navigate(url, {
++        void navigate(localize(url), {
+           replace: true,
+           preventScrollReset: true,
+           ...(result.status === "resolved" ? { defaultShouldRevalidate: false } : {}),
+@@ -818,6 +881,10 @@ export default function ProductRoute({ loaderData }: Route.ComponentProps) {
+     >
+       <ProductViewedTracker product={product} />
+       <main className="flex-1" id="main-content" tabIndex={-1}>
++        <div className="max-w-page px-margin mx-auto w-full pt-6">
++          <Breadcrumbs trail={[{ title: product.title, to: `/products/${product.handle}` }]} />
++        </div>
++        <ProductJsonLd product={product} />
+         <ProductView product={product} context="page" className="block">
+           <ProductPageContent product={product} />
+         </ProductView>
+diff --git a/app/routes/search.tsx b/app/routes/search.tsx
+index 3b956e0aa27d8f476b55c5c4fe7121d8705dac1b..8f3655fe3c4a132a1886ba0e5b436c96e49d32fc 100644
+--- a/app/routes/search.tsx
++++ b/app/routes/search.tsx
+@@ -1,8 +1,9 @@
+ import { AnalyticsEvent, getSortByValue, withStorefrontRateLimit } from "@shopify/hydrogen";
+ import { CollectionProvider, useCollection, useCollectionForm } from "@shopify/hydrogen/react";
+ import { useEffect, useState } from "react";
+-import { Link, useLocation, useNavigate, useNavigation, useSearchParams } from "react-router";
++import { useLocation, useNavigate, useNavigation, useSearchParams } from "react-router";
+ 
++import { Breadcrumbs } from "~/components/Breadcrumbs";
+ import {
+   ActiveFilterChips,
+   FacetForm,
+@@ -12,22 +13,19 @@ import {
+   Toolbar,
+   useLoadMore,
+ } from "~/components/CollectionBrowse";
++import { Link, useLocalize } from "~/components/Link";
+ import { ProductCard } from "~/components/ProductCard";
++import { fill } from "~/lib/content";
+ import { loadSearchPage, type SearchPageData } from "~/lib/search";
++import { pageMeta } from "~/lib/seo";
++import { siteFromMatch, useTexts } from "~/lib/site";
+ import { storefrontClientContext } from "~/lib/storefront";
+-import { formatPageTitle, getShopNameFromRootMatch } from "~/lib/storefront-shop";
+ 
+ import type { Route } from "./+types/search";
+ 
+-export function meta({ matches }: Route.MetaArgs) {
+-  const shopName = getShopNameFromRootMatch(matches[0]);
+-  return [
+-    { title: formatPageTitle("Search", shopName) },
+-    {
+-      name: "description",
+-      content: `Search products at ${shopName}.`,
+-    },
+-  ];
++export function meta({ matches, location }: Route.MetaArgs) {
++  const { texts } = siteFromMatch(matches[0]);
++  return pageMeta({ matches, location, title: texts.nav.search, hidden: true });
+ }
+ 
+ export const loader = withStorefrontRateLimit(async ({ context, url }: Route.LoaderArgs) => {
+@@ -57,56 +55,10 @@ function SearchViewedTracker({
+   return null;
+ }
+ 
+-function BreadcrumbJsonLd({ origin }: { origin: string }) {
+-  const jsonLd = {
+-    "@context": "https://schema.org",
+-    "@type": "BreadcrumbList",
+-    itemListElement: [
+-      {
+-        "@type": "ListItem",
+-        position: 1,
+-        name: "Home",
+-        item: `${origin}/`,
+-      },
+-      {
+-        "@type": "ListItem",
+-        position: 2,
+-        name: "Search",
+-        item: `${origin}/search`,
+-      },
+-    ],
+-  };
+-
+-  return <script type="application/ld+json">{JSON.stringify(jsonLd)}</script>;
+-}
+-
+-function Breadcrumb() {
+-  return (
+-    <nav aria-label="Breadcrumb" className="mb-6">
+-      <ol className="text-on-surface-secondary flex items-center gap-1.5 text-sm">
+-        <li>
+-          <Link
+-            to="/"
+-            className="hover:text-on-surface rounded-sm py-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current motion-safe:transition-colors"
+-          >
+-            Home
+-          </Link>
+-        </li>
+-        <li aria-hidden="true" className="text-on-surface-secondary">
+-          /
+-        </li>
+-        <li>
+-          <span aria-current="page" className="text-on-surface font-medium">
+-            Search
+-          </span>
+-        </li>
+-      </ol>
+-    </nav>
+-  );
+-}
+-
+ function SearchHeader({ term }: { term: string }) {
+   const { formProps } = useCollectionForm();
++  const { nav, search } = useTexts();
++  const localize = useLocalize();
+   // The search field follows the store term, which changes on submit, on Back and Forward, and on
+   // other changes of the URL term, but not when the results load. So the field keeps its focus and
+   // the text that the customer types while the results load.
+@@ -120,17 +72,17 @@ function SearchHeader({ term }: { term: string }) {
+ 
+   return (
+     <div className="mb-8">
+-      <h1 className="type-display text-on-surface mb-6">Search</h1>
++      <h1 className="type-display text-on-surface mb-6">{nav.search}</h1>
+       <form
+         {...formProps()}
+-        action="/search"
++        action={localize("/search")}
+         method="get"
+         role="search"
+-        aria-label="Search"
++        aria-label={nav.search}
+         className="mb-8 max-w-lg"
+       >
+         <label htmlFor="search-q" className="text-on-surface mb-1.5 block text-sm font-medium">
+-          Search
++          {search.label}
+         </label>
+         <div className="relative">
+           <span
+@@ -148,13 +100,13 @@ function SearchHeader({ term }: { term: string }) {
+             id="search-q"
+             value={draft}
+             onChange={(event) => setDraft(event.currentTarget.value)}
+-            placeholder="Search"
++            placeholder={search.label}
+             className="peer h-11 w-full ps-10 pe-14"
+           />
+           {term ? (
+             <Link
+               to="/search"
+-              aria-label="Clear search"
++              aria-label={search.clear}
+               className="text-on-surface-secondary hover:text-on-surface focus-visible:outline-accent min-h-touch-target min-w-touch-target absolute end-1 top-1/2 inline-flex -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-safe:transition-colors"
+             >
+               <img src="/icons/icon-x.svg" alt="" className="size-4" aria-hidden="true" />
+@@ -186,19 +138,19 @@ function ProductGrid({ products }: { products: readonly ProductNode[] }) {
+ }
+ 
+ function NoResults({ term, hasActiveFilters }: { term: string; hasActiveFilters: boolean }) {
++  const { filters, search } = useTexts();
+   return (
+     <div aria-live="polite">
+-      <p className="type-body text-on-surface-secondary">No results for “{term}”</p>
++      <p className="type-body text-on-surface-secondary">{fill(search.none, { term })}</p>
+       <p className="text-on-surface-secondary mt-2 text-sm">
+-        {hasActiveFilters
+-          ? "Try removing filters to see more results."
+-          : "Check your spelling or try a more general term."}
++        {hasActiveFilters ? filters.noneTip : search.tip}
+       </p>
+     </div>
+   );
+ }
+ 
+ function SearchResults({ loaderData }: { loaderData: PerformedSearchData }) {
++  const { filters, search } = useTexts();
+   const location = useLocation();
+   const navigation = useNavigation();
+   const isUpdating =
+@@ -212,7 +164,7 @@ function SearchResults({ loaderData }: { loaderData: PerformedSearchData }) {
+   );
+   const { searchTerm, hasActiveFilters } = loaderData;
+   const defaultSortValue = getSortByValue("RELEVANCE", false);
+-  const countText = `${nodes.length} results found for “${searchTerm}”`;
++  const countText = fill(search.count, { count: loaderData.totalCount, term: searchTerm });
+   const searchPath = `/search?q=${encodeURIComponent(searchTerm)}`;
+ 
+   // Without filters, there is nothing to change but the term. With filters, keep the filter form
+@@ -224,9 +176,9 @@ function SearchResults({ loaderData }: { loaderData: PerformedSearchData }) {
+   return (
+     <>
+       <div className="lg:grid lg:grid-cols-[15rem_1fr] lg:gap-10">
+-        <aside className="hidden lg:block" aria-label="Filters">
++        <aside className="hidden lg:block" aria-label={filters.title}>
+           <div className="sticky top-8">
+-            <h2 className="type-heading-sm text-on-surface mb-2">Filters</h2>
++            <h2 className="type-heading-sm text-on-surface mb-2">{filters.title}</h2>
+             <FacetForm
+               action="/search"
+               availableFilters={loaderData.availableFilters}
+@@ -247,7 +199,7 @@ function SearchResults({ loaderData }: { loaderData: PerformedSearchData }) {
+             clearAllTo={searchPath}
+             currencyCode={loaderData.currencyCode}
+           />
+-          <h2 className="sr-only">Search results</h2>
++          <h2 className="sr-only">{search.results}</h2>
+           <div
+             aria-busy={isUpdating}
+             className={`motion-safe:transition-opacity motion-safe:duration-150 ${isUpdating ? "opacity-60" : "opacity-100"}`}
+@@ -260,8 +212,7 @@ function SearchResults({ loaderData }: { loaderData: PerformedSearchData }) {
+           </div>
+           <LoadMore
+             pageInfo={pageInfo}
+-            loadedCount={nodes.length}
+-            countLabel={`Showing ${nodes.length} of ${loaderData.totalCount} results`}
++            countLabel={countText}
+             isLoading={isLoading}
+             onLoad={loadMore}
+           />
+@@ -277,6 +228,7 @@ function SearchResults({ loaderData }: { loaderData: PerformedSearchData }) {
+ }
+ 
+ export default function SearchRoute({ loaderData }: Route.ComponentProps) {
++  const { nav } = useTexts();
+   const navigate = useNavigate();
+   const [searchParams] = useSearchParams();
+ 
+@@ -299,8 +251,7 @@ export default function SearchRoute({ loaderData }: Route.ComponentProps) {
+       ) : null}
+       <main className="flex-1" id="main-content" tabIndex={-1}>
+         <div className="max-w-page px-margin mx-auto w-full py-8 md:py-12">
+-          <BreadcrumbJsonLd origin={loaderData.origin} />
+-          <Breadcrumb />
++          <Breadcrumbs trail={[{ title: nav.search, to: "/search" }]} />
+           <SearchHeader term={loaderData.searchTerm} />
+           {loaderData.performed ? <SearchResults loaderData={loaderData} /> : null}
+         </div>
+diff --git a/app/tokens.css b/app/tokens.css
+index 885b4c0fe042233d08606ca474913afd7e9dbf79..081dbf8d4da605ec2920f0366156a1390eede96f 100644
+--- a/app/tokens.css
++++ b/app/tokens.css
+@@ -21,9 +21,9 @@
+      filter swatches and variant option pills — is DERIVED from it with modern
+      CSS: color-mix() in perceptual oklab space for the hover/active state
+      shades, and relative-color oklch() for the softer accent tint. Nothing
+-     hard-codes the burgundy a second time, so the whole UI re-harmonizes from
++     hard-codes it a second time, so the whole UI re-harmonizes from
+      this one knob. */
+-  --color-primary: #5d0707;
++  --color-primary: #1f1f1f;
+ 
+   /* Interactive — derived from --color-primary.
+      -hover and -active are the brand darkened one and two steps in oklab; this
+diff --git a/tsconfig.json b/tsconfig.json
+index f8c6cbc37d9702e6687569e65fc493d6e3f1180d..53e7930b7351a8dd93129ba0ebd1c71dc7030945 100644
+--- a/tsconfig.json
++++ b/tsconfig.json
+@@ -1,6 +1,8 @@
+ {
+   "include": [
+     "env.d.ts",
++    "scripts/**/*.ts",
++    "e2e/**/*.ts",
+     "app/**/*.ts",
+     "app/**/*.tsx",
+     "app/**/*.d.ts",

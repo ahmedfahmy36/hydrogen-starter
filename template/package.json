@@ -1,0 +1,20 @@
+{
+  "scripts": {
+    "test": "tsx --test __test__/*.test.ts",
+    "shopify:setup": "tsx --env-file-if-exists=.env scripts/shopify-setup.ts",
+    "content:guide": "tsx scripts/content-guide.ts",
+    "content:check": "tsx scripts/content-check.ts",
+    "test:e2e": "playwright test",
+    "check": "npm run typecheck && npm run content:check && npm test",
+    "format": "prettier --write app scripts e2e __test__"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.18"
+  },
+  "prettier": {
+    "printWidth": 100
+  }
+}
